@@ -2,7 +2,6 @@
 return {
   "nvim-telescope/telescope.nvim",
   tag = "v0.2.1",
-  -- event = 'VimEnter',
   event = 'VeryLazy', -- always load but asynchronously
   dependencies = {
     "nvim-lua/plenary.nvim",
@@ -152,7 +151,6 @@ return {
       { "<leader>sr",   resume,       mode = "n", desc = d("[S]earch [R]esume. Resume the previous search.") },
       { "<leader>sh",   help,         mode = "n", desc = d("[S]earch in [H]elp tags.") },
       { "<leader>sih",  history,      mode = "n", desc = d("[S]earch [I]n [H]istory") },
-      -- { "<leader>?",    search,       mode = "n", desc = d("[?] Search in the current buffer") },
       { "<leader>s?",   search,       mode = "n", desc = d("[S]earch in the current buffer [?]") },
       { "<leader>s/",   search,       mode = "n", desc = d("[S]earch in the current buffer [/]") },
       { "<leader>s.",   search,       mode = "n", desc = d("[S]earch in the current buffer [.]") },

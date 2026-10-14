@@ -13,6 +13,23 @@
     - role: nerdfont
       nerdfont_font: JetBrainsMono
       nerdfont_version: 3.4.0
+    - nvm
+    - role: pi_coding_agent
+      pi_coding_agent_npm_become: false
+      pi_coding_agent_install_nodejs: false
+    - openspec
+    - role: aws_ssm_env
+      vars:
+        aws_ssm_env_parameters:
+          - name: /homelab/machine/cascadia/env/openrouter-api-key
+            env: OPENROUTER_API_KEY
+          - name: /homelab/machine/cascadia/env/vastai-api-key
+            env: VASTAI_API_KEY
+          - name: /homelab/machine/cascadia/env/kimi-api-key
+            env: MOONSHOT_API_KEY
+          - name: /homelab/env/typesafeai-api-key
+            env: TYPESAFE_API_KEY
+        aws_ssm_env_file: ~/.config/environment.d/05-ai-api-keys.conf
 
   tasks:
     - name: Install Python Dev Packages

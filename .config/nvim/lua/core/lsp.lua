@@ -39,7 +39,8 @@ local function keys(bufnr)
     vim.keymap.set("n", key, fn, { buffer = bufnr, desc = desc })
   end
   kset("K", function() vim.lsp.buf.hover({ border = "single" }) end, "LSP Hover Info")
-  kset('gs', function() vim.lsp.buf.signature_help({ border = "single" }) end, 'Show function signature')
+  kset('gs', function() vim.lsp.buf.signature_help({ border = "single" }) end,
+    '[G]oto [S]ignature; Show function signature')
   kset("gr", function() vim.cmd [[Telescope lsp_references]] end, "[G]o to LSP [R]eferences")
   kset('gd', '<cmd>lua vim.lsp.buf.definition()<cr>', 'Go to definition')
   kset('gD', '<cmd>lua vim.lsp.buf.declaration()<cr>', 'Go to declaration')

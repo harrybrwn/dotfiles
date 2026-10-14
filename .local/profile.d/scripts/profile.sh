@@ -11,6 +11,10 @@ function profile() {
 	declare -r BROWSER_CHROMIUM='chromium_chromium.desktop'
 	declare -r BROWSER_CHROME='google-chrome.desktop'
 	declare -r BROWSER_BRAVE='brave-browser.desktop'
+	declare -ra CLAUDE_PLUGINS=(
+		pistachio@agent-context
+		slack@claude-plugins-official
+	)
 
 	function set-browser() {
 		xdg-settings set default-web-browser "$1"
@@ -158,6 +162,9 @@ EOF
 			set-git-email "${WORK_GIT_EMAIL}"
 			link-github-token "${HOME}/work/ncsa/github-token.conf"
 			source-systemd-env
+			for p in "${CLAUDE_PLUGINS[@]}"; do
+				claude plugin enable --scope user "$p"
+			done
 			# gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing'
 			;;
 		home)
@@ -170,6 +177,9 @@ EOF
 			source-systemd-env
 			unset GITHUB_TOKEN
 			# gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'suspend'
+			for p in "${CLAUDE_PLUGINS[@]}"; do
+				claude plugin disable --scope user "$p"
+			done
 			;;
 		'') # No argument
 			error "Select a valid profile"

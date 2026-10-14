@@ -97,7 +97,7 @@
     authors = !sh -c 'git --no-pager log --all --oneline --pretty="%cn__%ce" | sort | uniq'
     godiff = !~/.config/git/scripts/godiff.sh diff
     goshow = !~/.config/git/scripts/godiff.sh show
-    review = !~/.config/git/scripts/review.sh
+    review = !~/.config/git/scripts/review.py
 
 [url "ssh://git@github.com/"]
     # Forces tools (like go mod) to use ssh when downloading from github. This

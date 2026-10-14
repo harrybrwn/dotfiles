@@ -33,3 +33,6 @@
 **/.worktrees/
 # agent-context:superpowers@claude-plugins-official
 **/*worktrees/
+
+# Runtime
+__pycache__/

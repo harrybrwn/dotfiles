@@ -1,0 +1,627 @@
+# bash completion for pi (pi coding agent)
+#
+# Install (user, auto-loaded by bash-completion >= 2):
+#   ~/.local/share/bash-completion/completions/pi
+#
+# Or load directly from ~/.bashrc:
+#   source /path/to/this/file
+#
+# Model/provider candidates come from `pi --list-models` and are cached in
+# ${XDG_CACHE_HOME:-~/.cache}/pi-completion/models.txt (refreshed in the
+# background when older than 12 hours). Extra long options registered by
+# extensions are picked up from `pi --help` the same way.
+
+# ---------------------------------------------------------------------------
+# helpers
+# ---------------------------------------------------------------------------
+
+_pi_comp_cache_dir() {
+    printf '%s\n' "${XDG_CACHE_HOME:-$HOME/.cache}/pi-completion"
+}
+
+_pi_comp_agent_dir() {
+    local dir=${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}
+    printf '%s\n' "${dir/#\~/$HOME}"
+}
+
+# Cache file: one "provider<TAB>model" pair per line.
+_pi_comp_models_file() {
+    printf '%s\n' "$(_pi_comp_cache_dir)/models.txt"
+}
+
+_pi_comp_write_models() {
+    local file=$1 tmp=$1.$$
+    mkdir -p "${file%/*}" 2>/dev/null
+    if pi --list-models 2>/dev/null |
+        awk 'NR > 1 && NF > 1 { print $1 "\t" $2 }' >"$tmp" 2>/dev/null; then
+        [[ -s $tmp ]] && mv -f "$tmp" "$file" 2>/dev/null
+    fi
+    rm -f "$tmp" 2>/dev/null
+}
+
+_pi_comp_load_models() {
+    local file
+    file=$(_pi_comp_models_file)
+    if [[ ! -s $file ]]; then
+        # No cache yet: pay the ~1s cost once.
+        _pi_comp_write_models "$file"
+    elif [[ -n $(find "$file" -maxdepth 0 -mmin +720 2>/dev/null) ]]; then
+        # Stale: refresh in the background, keep serving the old list.
+        ( _pi_comp_write_models "$file" ) >/dev/null 2>&1 &
+        disown 2>/dev/null
+    fi
+}
+
+_pi_comp_providers() {
+    _pi_comp_load_models
+    local file
+    file=$(_pi_comp_models_file)
+    [[ -s $file ]] || return
+    awk -F'\t' '!seen[$1]++ { print $1 }' "$file"
+}
+
+# Long options not covered by the built-in list (e.g. flags registered by
+# extensions). Populated from `pi --help` in the background, never blocks.
+_pi_comp_write_extra_options() {
+    local file=$1 tmp=$1.$$
+    mkdir -p "${file%/*}" 2>/dev/null
+    if pi --help 2>/dev/null |
+        grep -oE '(^|[[:space:],])--[a-z][a-z0-9-]*' |
+        sed 's/^[[:space:],]*//' | sort -u >"$tmp" 2>/dev/null; then
+        [[ -s $tmp ]] && mv -f "$tmp" "$file" 2>/dev/null
+    fi
+    rm -f "$tmp" 2>/dev/null
+}
+
+_pi_comp_extra_options() {
+    local file
+    file=$(_pi_comp_cache_dir)/extra-options.txt
+    if [[ ! -s $file ]] ||
+        [[ -n $(find "$file" -maxdepth 0 -mmin +720 2>/dev/null) ]]; then
+        ( _pi_comp_write_extra_options "$file" ) >/dev/null 2>&1 &
+        disown 2>/dev/null
+    fi
+    [[ -s $file ]] && cat "$file"
+    return 0
+}
+
+# Emits "provider/model" plus bare model ids.
+_pi_comp_models() {
+    _pi_comp_load_models
+    local file
+    file=$(_pi_comp_models_file)
+    [[ -s $file ]] || return
+    awk -F'\t' '{ print $1 "/" $2; print $2 }' "$file" | sort -u
+}
+
+# Provider given earlier on the command line, if any ($cword/$words from caller).
+_pi_comp_selected_provider() {
+    local i
+    for ((i = 1; i < cword; i++)); do
+        case ${words[i]} in
+            --provider) printf '%s\n' "${words[i + 1]}" ;;
+            --provider=*) printf '%s\n' "${words[i]#*=}" ;;
+        esac
+    done | head -n 1
+}
+
+_pi_comp_themes() {
+    local agent file
+    agent=$(_pi_comp_agent_dir)
+    printf '%s\n' system dark light
+    for file in "$agent"/themes/*.json; do
+        [[ -e $file ]] || continue
+        file=${file##*/}
+        printf '%s\n' "${file%.json}"
+    done
+}
+
+# Package sources from `pi list` (npm:foo, git:..., ...).
+_pi_comp_packages() {
+    local list
+    if command -v timeout >/dev/null 2>&1; then
+        list=$(timeout 5 pi list 2>/dev/null)
+    else
+        list=$(pi list 2>/dev/null)
+    fi
+    printf '%s\n' "$list" |
+        sed -n 's/^[[:space:]]\{2\}\([^[:space:]][^[:space:]]*\).*/\1/p'
+}
+
+# Session ids of the current project (newest first).
+_pi_comp_sessions() {
+    local agent dirs dir file encoded
+    agent=$(_pi_comp_agent_dir)
+    dirs=${PI_CODING_AGENT_SESSION_DIR:-$agent/sessions}
+    dirs=${dirs/#\~/$HOME}
+
+    encoded=${PWD#/}
+    encoded=${encoded//\//-}
+    encoded=${encoded//:/-}
+    dir="$dirs/--$encoded--"
+
+    local -a files=()
+    mapfile -t files < <(ls -t "$dir"/*.jsonl 2>/dev/null)
+    for file in "${files[@]}"; do
+        file=${file##*/}
+        file=${file%.jsonl}
+        printf '%s\n' "${file#*_}"
+    done
+}
+
+
+_pi_comp_mcp_servers() {
+    local agent file
+    agent=$(_pi_comp_agent_dir)
+    for file in "$agent/mcp.json" ".pi/mcp.json"; do
+        [[ -r $file ]] || continue
+        if command -v jq >/dev/null 2>&1; then
+            jq -r '(.mcpServers // {}) | keys[]' "$file" 2>/dev/null
+        else
+            sed -n 's/^[[:space:]]*"\([^"]*\)"[[:space:]]*:[[:space:]]*{.*/\1/p' "$file"
+        fi
+    done
+}
+
+# Does this option take a value?  $1 = subcommand (may be empty), $2 = option.
+_pi_comp_takes_value() {
+    case $2 in
+        --|-) return 1 ;;
+    esac
+    case $2 in
+        # options without a value
+        --print|-p|--continue|-c|--resume|-r|--no-session|--no-tools|-nt | \
+            --no-builtin-tools|-nbt|--no-extensions|-ne|--no-mcp|--no-skills|-ns | \
+            --no-prompt-templates|-np|--no-themes|--no-context-files|-nc | \
+            --verbose|--approve|-a|--no-approve|-na|--offline | \
+            --help|-h|--version|-v|--local|-l|--force|--self|--extensions | \
+            --all|--json|--credentials|--no-refresh)
+            return 1
+            ;;
+        --*=*)
+            return 0
+            ;;
+        -*)
+            return 0
+            ;;
+    esac
+    return 1
+}
+
+# Complete paths (optionally directories only). Uses $cur from the caller.
+_pi_comp_paths() {
+    local dirs_only=$1
+    local -a found=()
+    if [[ -n $dirs_only ]]; then
+        mapfile -t found < <(compgen -d -- "$cur")
+    else
+        mapfile -t found < <(compgen -f -- "$cur")
+    fi
+    COMPREPLY+=("${found[@]}")
+    compopt -o filenames 2>/dev/null || true
+}
+
+# ---------------------------------------------------------------- value sets
+
+_pi_comp_thinking_levels() {
+    printf '%s\n' off minimal low medium high xhigh max
+}
+
+_pi_comp_builtin_tools() {
+    printf '%s\n' read bash powershell edit write grep find ls \
+        codemode tool_search list_mcp_resources list_mcp_resource_templates \
+        read_mcp_resource
+}
+
+# Handles comma-separated lists: completes only the segment being typed.
+_pi_comp_value_list() {
+    local items=$1
+    local list_prefix='' seg=$cur
+    if [[ $cur == *,* ]]; then
+        list_prefix=${cur%,*},
+        seg=${cur##*,}
+    fi
+    local -a cands=()
+    mapfile -t cands < <(compgen -W "$items" -- "$seg")
+    local c
+    for c in "${cands[@]}"; do
+        COMPREPLY+=("$list_prefix$c")
+    done
+}
+
+# ---------------------------------------------------------------------------
+# value completion
+# ---------------------------------------------------------------------------
+
+# $1 = option name, $2 = current word (without --opt= prefix)
+_pi_comp_value() {
+    local opt=$1 word=$2
+    local -a cands=()
+
+    case $opt in
+        --provider)
+            mapfile -t cands < <(compgen -W "$(_pi_comp_providers)" -- "$word")
+            ;;
+        --model)
+            local provider models
+            provider=$(_pi_comp_selected_provider)
+            if [[ -n $provider ]]; then
+                _pi_comp_load_models
+                models=$(
+                    awk -F'\t' -v p="$provider" '$1 == p { print p "/" $2; print $2 }' \
+                        "$(_pi_comp_models_file)" 2>/dev/null | sort -u | tr '\n' ' '
+                )
+            else
+                models=$(_pi_comp_models | tr '\n' ' ')
+            fi
+            mapfile -t cands < <(compgen -W "$models" -- "$word")
+            ;;
+        --models)
+            _pi_comp_value_list "$(_pi_comp_models)"
+            return
+            ;;
+        --thinking)
+            mapfile -t cands < <(compgen -W "$(_pi_comp_thinking_levels)" -- "$word")
+            ;;
+        --mode)
+            mapfile -t cands < <(compgen -W "text json rpc" -- "$word")
+            ;;
+        --tui-mode)
+            mapfile -t cands < <(compgen -W "fullscreen regular" -- "$word")
+            ;;
+        --tools|-t)
+            if [[ $word == [+-]* ]]; then
+                local prefix=${word:0:1} body=${word:1}
+                mapfile -t cands < <(
+                    compgen -W "$(_pi_comp_builtin_tools)" -- "$body" |
+                        sed "s/^/$prefix/"
+                )
+            else
+                _pi_comp_value_list "$(_pi_comp_builtin_tools)"
+                return
+            fi
+            ;;
+        --exclude-tools|-xt)
+            _pi_comp_value_list "$(_pi_comp_builtin_tools)"
+            return
+            ;;
+        --use-theme)
+            mapfile -t cands < <(compgen -W "$(_pi_comp_themes)" -- "$word")
+            ;;
+        --extension|-e)
+            case $word in
+                builtin:*)
+                    mapfile -t cands < <(
+                        compgen -W "builtin:mcp" -- "$word"
+                    )
+                    ;;
+                *)
+                    cur=$word
+                    _pi_comp_paths
+                    return
+                    ;;
+            esac
+            ;;
+        --skill|--prompt-template|--theme|--system-prompt | \
+            --append-system-prompt|--session-dir|--export)
+            cur=$word
+            _pi_comp_paths
+            return
+            ;;
+        --session|--fork)
+            if [[ $word == */* ]]; then
+                cur=$word
+                _pi_comp_paths
+                return
+            fi
+            mapfile -t cands < <(
+                compgen -W "$(_pi_comp_sessions)" -- "$word"
+            )
+            ;;
+        --exposure)
+            mapfile -t cands < <(
+                compgen -W "codemode deferred direct hidden" -- "$word"
+            )
+            ;;
+        --cwd)
+            cur=$word
+            _pi_comp_paths dirs
+            return
+            ;;
+        *)
+            return
+            ;;
+    esac
+
+    COMPREPLY+=("${cands[@]}")
+}
+
+# ---------------------------------------------------------------------------
+# option sets
+# ---------------------------------------------------------------------------
+
+_pi_comp_top_options() {
+    {
+        printf '%s\n' \
+            --provider --model --api-key --system-prompt --append-system-prompt \
+            --mode --print -p --continue -c --resume -r --session --session-id \
+            --fork --session-dir --no-session --name -n --models --no-tools -nt \
+            --no-builtin-tools -nbt --tools -t --exclude-tools -xt --thinking \
+            --extension -e --no-extensions -ne --no-mcp --skill --no-skills -ns \
+            --prompt-template --no-prompt-templates -np --theme --use-theme \
+            --no-themes --no-context-files -nc --export --list-models --verbose \
+            --tui-mode --approve -a --no-approve -na --offline --help -h \
+            --version -v
+        _pi_comp_extra_options
+    } | awk '!seen[$0]++'
+}
+
+_pi_comp_options_for() {
+    local group=$1 sub=$2
+    case $group in
+        root)
+            _pi_comp_top_options
+            ;;
+        install|remove|uninstall|config)
+            printf '%s\n' --local -l --approve -a --no-approve -na --help -h
+            ;;
+        update)
+            printf '%s\n' --self --extensions --models --all --extension \
+                --approve -a --no-approve -na --force --help -h
+            ;;
+        list)
+            printf '%s\n' --approve -a --no-approve -na --help -h
+            ;;
+        auth)
+            case $sub in
+                check)
+                    printf '%s\n' --provider --model --json --credentials \
+                        --no-refresh --help -h
+                    ;;
+                print-bearer-token)
+                    printf '%s\n' --provider --model --min-expiry --help -h
+                    ;;
+                *)
+                    printf '%s\n' --provider --model --help -h
+                    ;;
+            esac
+            ;;
+        mcp)
+            case $sub in
+                add)
+                    printf '%s\n' --url --env --cwd --header \
+                        --bearer-token-env-var --oauth-client-id \
+                        --oauth-client-secret --oauth-callback-port \
+                        --oauth-client-name --exposure --description \
+                        --local -l --help -h
+                    ;;
+                remove)
+                    printf '%s\n' --local -l --help -h
+                    ;;
+                list)
+                    printf '%s\n' --json --help -h
+                    ;;
+                login)
+                    printf '%s\n' --timeout --help -h
+                    ;;
+                *)
+                    printf '%s\n' --help -h
+                    ;;
+            esac
+            ;;
+        *)
+            _pi_comp_top_options
+            ;;
+    esac
+}
+
+# ---------------------------------------------------------------------------
+# main entry point
+# ---------------------------------------------------------------------------
+
+_pi() {
+    local cur prev words cword
+    if declare -F _init_completion >/dev/null 2>&1; then
+        ## Don't split on '=' or ':': model ids contain ':' and --opt=value
+        ## is handled explicitly below.
+        _init_completion -n '=:' || return
+    else
+        cur=${COMP_WORDS[COMP_CWORD]}
+        prev=${COMP_WORDS[COMP_CWORD - 1]}
+        words=("${COMP_WORDS[@]}")
+        cword=$COMP_CWORD
+    fi
+
+    COMPREPLY=()
+
+    local sub='' subsub='' attach='' value_opt='' word=$cur i
+    case ${words[1]:-} in
+        install|remove|uninstall|update|list|config|auth|mcp)
+            sub=${words[1]}
+            ;;
+    esac
+
+    # Second level for auth/mcp
+    if [[ -n $sub ]]; then
+        case $sub in
+            auth)
+                case ${words[2]:-} in
+                    check|print-api-key|print-bearer-token) subsub=${words[2]} ;;
+                esac
+                ;;
+            mcp)
+                case ${words[2]:-} in
+                    add|remove|list|login|logout) subsub=${words[2]} ;;
+                esac
+                ;;
+        esac
+    fi
+
+    # `pi --` ends option parsing: everything after is a message/file.
+    # (`pi mcp add <server> -- <command>` is the exception.)
+    if [[ $sub == mcp && $subsub == add ]]; then
+        :
+    else
+        for ((i = 1; i < cword; i++)); do
+            if [[ ${words[i]} == -- ]]; then
+                _pi_comp_paths
+                return
+            fi
+        done
+    fi
+
+    # @file arguments: complete the path after the '@'.
+    if [[ $cur == @* ]]; then
+        local want=${cur#@}
+        local -a atfiles=()
+        mapfile -t atfiles < <(compgen -f -- "$want")
+        for i in "${atfiles[@]}"; do
+            COMPREPLY+=("@$i")
+        done
+        compopt -o filenames 2>/dev/null || true
+        return
+    fi
+
+    # Attached form: --option=value
+    if [[ $cur == --*=* ]]; then
+        value_opt=${cur%%=*}
+        attach="$value_opt="
+        word=${cur#*=}
+        cur=$word
+    elif [[ -n $prev ]] && [[ $cur != --* ]] &&
+        _pi_comp_takes_value "$sub" "$prev"; then
+        value_opt=$prev
+        word=$cur
+    fi
+
+    if [[ -n $value_opt ]]; then
+        # Free-form values: nothing sensible to offer.
+        case $value_opt in
+            --list-models|--session-id|--name|-n|--api-key|--min-expiry | \
+                --timeout|--env|--header|--url|--oauth-client-id | \
+                --oauth-client-secret|--oauth-callback-port | \
+                --oauth-client-name|--bearer-token-env-var|--description)
+                return
+                ;;
+        esac
+        _pi_comp_value "$value_opt" "$word"
+        if [[ -n $attach && ${#COMPREPLY[@]} -gt 0 ]]; then
+            for i in "${!COMPREPLY[@]}"; do
+                COMPREPLY[i]="$attach${COMPREPLY[i]}"
+            done
+        fi
+        return
+    fi
+
+    # --- subcommand specific positional arguments -------------------------
+    if [[ -n $sub ]]; then
+        case $sub in
+            auth)
+                if [[ -z $subsub ]] && ((cword == 2)); then
+                    mapfile -t COMPREPLY < <(
+                        compgen -W 'check print-api-key print-bearer-token' -- "$cur"
+                    )
+                    return
+                fi
+                ;;
+            mcp)
+                if [[ -z $subsub ]] && ((cword == 2)); then
+                    mapfile -t COMPREPLY < <(
+                        compgen -W 'add remove list login logout' -- "$cur"
+                    )
+                    return
+                fi
+                case $subsub in
+                    add)
+                        # After `--`, complete the server command itself; its
+                        # own arguments are ordinary paths.
+                        local sep=
+                        for ((i = 2; i < cword; i++)); do
+                            [[ ${words[i]} == -- ]] && sep=$i
+                        done
+                        if [[ -n $sep ]]; then
+                            if ((sep == cword - 1)); then
+                                mapfile -t COMPREPLY < <(compgen -c -- "$cur")
+                            else
+                                _pi_comp_paths
+                            fi
+                            return
+                        fi
+                        ;;
+                    remove|login|logout)
+                        if ((cword == 3)); then
+                            mapfile -t COMPREPLY < <(
+                                compgen -W "$(_pi_comp_mcp_servers)" -- "$cur"
+                            )
+                            return
+                        fi
+                        ;;
+                esac
+                ;;
+            update)
+                if ((cword == 2)) && [[ $cur != -* ]]; then
+                    mapfile -t COMPREPLY < <(
+                        compgen -W "self pi $(_pi_comp_packages)" -- "$cur"
+                    )
+                    return
+                fi
+                ;;
+            remove|uninstall)
+                if ((cword == 2)) && [[ $cur != -* ]]; then
+                    mapfile -t COMPREPLY < <(
+                        compgen -W "$(_pi_comp_packages)" -- "$cur"
+                    )
+                    return
+                fi
+                ;;
+            install)
+                if ((cword == 2)) && [[ $cur != -* ]]; then
+                    if [[ $cur == *:* ]]; then
+                        return
+                    fi
+                    _pi_comp_paths
+                    return
+                fi
+                ;;
+        esac
+
+        if [[ $cur == -* ]]; then
+            mapfile -t COMPREPLY < <(
+                compgen -W "$(_pi_comp_options_for "$sub" "$subsub")" -- "$cur"
+            )
+            return
+        fi
+
+        # Nothing positional to complete for these.
+        case $sub in
+            auth|mcp|list|config|update|remove|uninstall) return ;;
+        esac
+        _pi_comp_paths
+        return
+    fi
+
+    # --- no subcommand: options, then files/messages ----------------------
+    if [[ $cur == -* ]]; then
+        mapfile -t COMPREPLY < <(
+            compgen -W "$(_pi_comp_options_for root)" -- "$cur"
+        )
+        return
+    fi
+
+    if ((cword == 1)); then
+        mapfile -t COMPREPLY < <(
+            compgen -W 'install remove uninstall update list config auth mcp' -- "$cur"
+        )
+        if [[ ${#COMPREPLY[@]} -eq 0 ]]; then
+            _pi_comp_paths
+        fi
+        return
+    fi
+
+    # Initial message arguments: @file is the interesting case.
+    _pi_comp_paths
+}
+
+complete -F _pi pi
+
+# vim: ft=bash

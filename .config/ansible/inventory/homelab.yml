@@ -1,0 +1,26 @@
+---
+all:
+  children:
+    homelab:
+      hosts:
+        rpi1:
+          ansible_user: pi
+          ansible_host: rpi1.lan
+        rpi2:
+          ansible_user: pi
+          ansible_host: rpi2.lan
+        rpi3:
+          ansible_user: pi
+          ansible_host: rpi3.lan
+        rpi4:
+          ansible_host: rpi4.lan
+          ansible_user: pi
+        lenovo:
+          ansible_host: 10.0.0.13
+          ansible_user: harry
+        hp-laptop:
+          ansible_host: 10.0.0.11
+          ansible_user: harry
+        yoga920:
+          ansible_host: 10.0.0.8
+          ansible_user: harry

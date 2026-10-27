@@ -1,0 +1,238 @@
+---
+# Undo everything installed and configured by playbooks/vpn-local.yml:
+#   * systemd unit openvpn-server@<vpn_openvpn_name> (stopped and disabled)
+#   * server config /etc/openvpn/server/<name>.conf and instance dir
+#   * client profiles on the server (/etc/openvpn/clients/<name>)
+#   * the easy-rsa PKI (/etc/openvpn/easy-rsa)
+#   * the NAT MASQUERADE rule added at runtime
+#   * /etc/sysctl.d/99-openvpn-forward.conf
+#   * the openvpn and easy-rsa packages; /etc/openvpn itself is removed once
+#     it is empty (it is kept when -e vpn_remove_pki=false)
+#   * the local copies of the client profiles in ./tmp/vpn-local
+#
+# This is destructive. Run it explicitly:
+#
+#   ansible-playbook playbooks/vpn-local-uninstall.yml \
+#     -e vpn_confirm_uninstall=true
+#
+# Keep the downloaded profiles (and the PKI needed to re-issue them):
+#
+#   ansible-playbook playbooks/vpn-local-uninstall.yml \
+#     -e vpn_confirm_uninstall=true \
+#     -e vpn_remove_local_profiles=false \
+#     -e vpn_remove_pki=false
+#
+# Also remove openssl and iptables, which the role installs but other tooling
+# may rely on:
+#
+#   ... -e vpn_confirm_uninstall=true -e vpn_remove_shared_packages=true
+#
+# If you overrode vpn_openvpn_name, vpn_openvpn_network/netmask,
+# vpn_openvpn_client_dir, vpn_openvpn_nat_interface, or vpn_local_dir when
+# deploying, pass the same values here. The host must still be in the
+# `vpn_local` inventory group:
+#
+#   [vpn_local]
+#   home-vpn ansible_host=10.0.0.10 ansible_user=harry
+#
+# Manual steps this playbook cannot do for you:
+#   * remove the OpenVPN port forward (UDP/1194 by default) on your router
+#   * delete the client profiles you copied to phones/laptops
+#   * remove any static route you added on the router for the VPN pool
+#
+# Uninstalling deletes the CA/PKI, so every previously issued .ovpn stops
+# working. If you reinstall later, playbooks/vpn-local.yml creates a brand new
+# PKI: reconnect-test and redistribute the newly generated client profiles
+# instead of reusing the old ones.
+#
+# The kernel ip_forward value is left alone by default so other services
+# (docker, libvirt, ...) keep working; set -e vpn_reset_ip_forward=true to turn
+# it off. Check mode is supported:
+#
+#   ansible-playbook playbooks/vpn-local-uninstall.yml \
+#     -e vpn_confirm_uninstall=true --check --diff
+
+- name: Uninstall the local VPN server
+  hosts: yoga920
+  become: true
+  gather_facts: true
+
+  vars:
+    # Must match the values used in playbooks/vpn-local.yml.
+    vpn_openvpn_name: home
+    vpn_openvpn_network: 10.42.0.0
+    vpn_openvpn_netmask: 255.255.255.0
+
+    # Paths, same defaults as playbooks/vpn-local.yml and the role.
+    vpn_openvpn_config_dir: /etc/openvpn/server
+    vpn_openvpn_easyrsa_dir: /etc/openvpn/easy-rsa
+    vpn_openvpn_client_dir: "/etc/openvpn/clients/{{ vpn_openvpn_name }}"
+    vpn_local_dir: "{{ playbook_dir }}/../tmp/vpn-local"
+
+    # Leave empty to use the default-route interface (the role's default).
+    vpn_openvpn_nat_interface: ""
+
+    # What to remove.
+    vpn_remove_pki: true
+    vpn_remove_local_profiles: true
+    vpn_remove_shared_packages: false
+    vpn_reset_ip_forward: false
+
+    # Safety gate.
+    vpn_confirm_uninstall: false
+
+    # openssl and iptables are shared with other tooling, so they are only
+    # removed on request.
+    vpn_removed_packages: >-
+      {{ ['openvpn', 'easy-rsa']
+         + (['openssl', 'iptables'] if vpn_remove_shared_packages | bool else []) }}
+
+  tasks:
+    - name: Require explicit confirmation
+      ansible.builtin.assert:
+        that:
+          - vpn_confirm_uninstall | bool
+        fail_msg: >-
+          This playbook stops the VPN server and deletes its configuration,
+          PKI, NAT rule, packages, and local client profiles. Rerun with
+          -e vpn_confirm_uninstall=true to proceed.
+
+    - name: Remove the OpenVPN instance
+      harry.vpn.openvpn_instance:
+        name: "{{ vpn_openvpn_name }}"
+        state: absent
+        server: "{{ vpn_openvpn_network }}"
+        server_netmask: "{{ vpn_openvpn_netmask }}"
+        config_dir: "{{ vpn_openvpn_config_dir }}"
+        easyrsa_dir: "{{ vpn_openvpn_easyrsa_dir }}"
+        client_dir: "{{ vpn_openvpn_client_dir }}"
+      register: vpn_uninstalled
+
+    - name: Remove the OpenVPN client profile directory
+      ansible.builtin.file:
+        path: "{{ vpn_openvpn_client_dir }}"
+        state: absent
+
+    - name: Find what is left in the client profile parent directory
+      ansible.builtin.find:
+        paths: "{{ vpn_openvpn_client_dir | dirname }}"
+        file_type: any
+      register: vpn_client_parent_leftovers
+
+    - name: Remove the client profile parent directory when it is empty
+      ansible.builtin.file:
+        path: "{{ vpn_openvpn_client_dir | dirname }}"
+        state: absent
+      when: vpn_client_parent_leftovers.matched == 0
+
+    - name: Check whether iptables is available
+      ansible.builtin.command:
+        cmd: iptables --version
+      register: vpn_iptables_version
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Remove the VPN NAT rule
+      ansible.builtin.iptables:
+        table: nat
+        chain: POSTROUTING
+        source: "{{ vpn_uninstalled.vpn_network }}"
+        out_interface: >-
+          {{ vpn_openvpn_nat_interface
+             if vpn_openvpn_nat_interface | length > 0
+             else ansible_facts['default_ipv4']['interface'] | default('eth0') }}
+        jump: MASQUERADE
+        comment: "openvpn-{{ vpn_openvpn_name }}"
+        state: absent
+      when: vpn_iptables_version.rc == 0
+
+    - name: Remove the OpenVPN forwarding sysctl file
+      ansible.builtin.file:
+        path: /etc/sysctl.d/99-openvpn-forward.conf
+        state: absent
+
+    - name: Reload sysctl settings
+      ansible.builtin.command:
+        cmd: sysctl --system
+      changed_when: false
+
+    - name: Read the current IPv4 forwarding value
+      ansible.builtin.command:
+        cmd: sysctl -n net.ipv4.ip_forward
+      register: vpn_ip_forward_value
+      changed_when: false
+      check_mode: false
+      when: vpn_reset_ip_forward | bool
+
+    - name: Disable IPv4 forwarding at runtime
+      ansible.builtin.command:
+        cmd: sysctl -w net.ipv4.ip_forward=0
+      changed_when: true
+      when:
+        - vpn_reset_ip_forward | bool
+        - vpn_ip_forward_value.stdout | trim != '0'
+
+    - name: Remove the OpenVPN PKI
+      ansible.builtin.file:
+        path: "{{ vpn_openvpn_easyrsa_dir }}"
+        state: absent
+      when: vpn_remove_pki | bool
+
+    - name: Remove the OpenVPN server directory
+      ansible.builtin.file:
+        path: "{{ vpn_openvpn_config_dir }}"
+        state: absent
+
+    - name: Find what is left under /etc/openvpn
+      ansible.builtin.find:
+        paths: /etc/openvpn
+        file_type: any
+      register: vpn_openvpn_leftovers
+
+    - name: Remove /etc/openvpn when nothing is left in it
+      ansible.builtin.file:
+        path: /etc/openvpn
+        state: absent
+      when: vpn_openvpn_leftovers.matched == 0
+
+    - name: Remove OpenVPN runtime directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /run/openvpn-server
+        - /run/openvpn-client
+        - /run/openvpn
+
+    - name: Remove OpenVPN packages on Debian family systems
+      ansible.builtin.apt:
+        name: "{{ vpn_removed_packages }}"
+        state: absent
+        purge: true
+      when: ansible_facts['os_family'] == 'Debian'
+
+    - name: Remove OpenVPN packages on RedHat family systems
+      ansible.builtin.dnf:
+        name: "{{ vpn_removed_packages }}"
+        state: absent
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Remove the local client profiles
+      ansible.builtin.file:
+        path: "{{ vpn_local_dir }}"
+        state: absent
+      delegate_to: localhost
+      become: false
+      when: vpn_remove_local_profiles | bool
+
+    - name: Show the uninstall summary
+      ansible.builtin.debug:
+        msg:
+          - "OpenVPN instance: {{ vpn_openvpn_name }} ({{ vpn_uninstalled.vpn_network }})"
+          - "Config: {{ vpn_uninstalled.config_path }}"
+          - "PKI removed: {{ vpn_remove_pki | bool }} ({{ vpn_openvpn_easyrsa_dir }})"
+          - "Packages removed: {{ vpn_removed_packages | join(', ') }}"
+          - "Local profiles removed: {{ vpn_remove_local_profiles | bool }} ({{ vpn_local_dir }})"
+          - "ip_forward reset: {{ vpn_reset_ip_forward | bool }}"
+          - "Still manual: router port forward and profiles copied to other devices"

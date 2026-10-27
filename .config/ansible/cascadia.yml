@@ -95,6 +95,7 @@
           - mpv-mpris # mpv plugin for "Media Player Remote Interfacing Specification"
           - ffmpegthumbnailer # thumbnails for mp4 files
           - nautilus
+          - network-manager-openvpn # openvpn plugin
 
           # Dev
           - python3

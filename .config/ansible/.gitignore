@@ -3,3 +3,4 @@ tmp/
 password.txt
 collections/ansible_collections/
 galaxy_token
+vpn/

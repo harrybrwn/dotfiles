@@ -1,0 +1,269 @@
+---
+# Deploy an OpenVPN server on the local/home LAN.
+#
+# This playbook does not provision any hosts. Add the VPN server to the
+# `vpn_local` inventory group first, replacing 10.0.0.10 with the server's
+# actual LAN IP:
+#
+#   [vpn_local]
+#   home-vpn ansible_host=10.0.0.10 ansible_user=harry
+#
+# Before running:
+#   1. Set vpn_remote_host to your DDNS name or public IP, e.g.
+#      -e vpn_remote_host=home.example.com
+#   2. Forward the OpenVPN port on your router to the VPN server's LAN IP:
+#      UDP/1194 (vpn_openvpn_port) -> 10.0.0.10
+#   3. Adjust vpn_lan_cidr to match your home LAN.
+#   4. Keep vpn_openvpn_network outside vpn_lan_cidr; the playbook checks this.
+#   5. Allow the OpenVPN port if the host runs ufw/firewalld.
+#
+# A remote client whose own LAN also uses vpn_lan_cidr cannot reach this home
+# LAN; renumber one of the networks if that matters.
+#
+# Client profiles are fetched to ./vpn (vpn_local_dir) with mode 0600. Each
+# .ovpn is self-contained and can be used as-is.
+#
+# They are also uploaded to s3://<vpn_s3_bucket>/<vpn_s3_prefix>/ when
+# vpn_s3_bucket is set; pass -e vpn_s3_bucket= to skip. The bucket already
+# enforces SSE-S3, disables ACLs (BucketOwnerEnforced) and blocks public
+# access, so no per-object ACL or encryption options are set. Uploading needs
+# boto3 on the controller (apt install python3-boto3) and AWS credentials in
+# ~/.aws or the environment (AWS_PROFILE/AWS_REGION/AWS_DEFAULT_REGION).
+#
+# The role's NAT rule uses the default-route interface. On a typical single-NIC
+# home server that is also the LAN interface, so home devices can reply to VPN
+# clients. On a multi-NIC router, add a static route on your router for the VPN
+# pool (for example 10.42.0.0/24 via the VPN server's LAN IP), or add a second
+# NAT rule for the LAN interface.
+#
+# The role adds the NAT rule at runtime but does not persist it across reboots;
+# rerun this playbook after a reboot or persist the iptables rules yourself.
+# The router also needs a public IPv4 address (or working IPv6) for inbound
+# connections; CGNAT blocks port forwarding.
+#
+# MikroTik (RouterOS) firewall, replacing 10.0.0.10 with the VPN server's LAN IP
+# and ether1-WAN with your WAN interface list:
+#
+#   /ip firewall nat add chain=dstnat in-interface-list=WAN protocol=udp \
+#       dst-port=1194 action=dst-nat to-addresses=10.0.0.10 to-ports=1194 \
+#       comment="openvpn home"
+#   /ip firewall filter add chain=forward in-interface-list=WAN protocol=udp \
+#       dst-port=1194 dst-address=10.0.0.10 action=accept \
+#       comment="openvpn home"
+#
+# Place the filter rule above any drop rules in the forward chain (for example
+# with place-before=[find comment="drop all"]) and make sure the server has a
+# static DHCP lease/reservation so the to-addresses value stays valid. If home
+# LAN clients should also reach the VPN pool by its public name, add a hairpin
+# dst-nat rule with src-address=10.0.0.0/24 and out-interface=<LAN bridge>.
+
+# Here are the commands I ran:
+#
+# /ip firewall nat
+#   add chain=dstnat action=dst-nat protocol=udp dst-port=1194
+#   in-interface-list=WAN to-addresses=10.0.0.10 to-ports=1194
+#   comment="Forward homlab VPN traffic to OpenVPN"
+#
+# /ip firewall filter
+#   add chain=forward action=accept protocol=udp
+#   dst-port=1194 dst-address=10.0.0.11 in-interface-list=WAN log=yes
+#   log-prefix=OPENVPN comment="openvpn homelab"
+#   place-before=[find comment="Drop dstnat packets not from cloudflare: port 80"]
+#
+# Here's how you disable them:
+#
+# /ip firewall nat disable [find comment="Forward homlab VPN traffic to OpenVPN"].
+# /ip firewall filter disable [find where comment="openvpn homelab"]
+
+
+- name: Set up a VPN server on the local network
+  hosts: yoga920
+  become: true
+  gather_facts: true
+
+  vars:
+    # Replace with the public IP or DDNS name clients use to reach the router.
+    vpn_remote_host: ""
+
+    # VPN tunnel network. Must not overlap the home LAN or any client LAN.
+    vpn_openvpn_name: homelab
+    vpn_openvpn_port: 1194
+    vpn_openvpn_proto: udp
+    vpn_openvpn_network: 10.42.0.0
+    vpn_openvpn_netmask: 255.255.255.0
+
+    # Home LAN to route to VPN clients. Keep it different from the VPN pool.
+    vpn_lan_cidr: 10.0.0.0/24
+
+    # true: send all client traffic through the VPN (internet + home LAN).
+    # false: only route the home LAN, leaving client internet traffic local.
+    vpn_redirect_gateway: true
+
+    # Use your router's IP (for example 10.0.0.1) instead if it provides
+    # local DNS names.
+    vpn_dns_servers:
+      - 10.0.0.1
+
+    # Client certificates/profiles to issue. Override vpn_clients for more.
+    vpn_client_name: "{{ lookup('ansible.builtin.env', 'USER') | default('client', true) }}"
+    vpn_clients:
+      - name: "homelab-vpn-{{ vpn_client_name }}"
+      - name: "homelab-vpn-iphone"
+      - name: "homelab-vpn-cascadia"
+      - name: "homelab-vpn-zephyr"
+
+    # Paths.
+    vpn_openvpn_client_dir: "/etc/openvpn/clients/{{ vpn_openvpn_name }}"
+    vpn_local_dir: "{{ playbook_dir }}/../vpn"
+
+    # Upload the fetched profiles to s3://<bucket>/<prefix>/<client>.ovpn.
+    # Set vpn_s3_bucket to "" (-e vpn_s3_bucket=) to skip the upload.
+    vpn_s3_bucket: hrryhomelab
+    vpn_s3_prefix: infra/vpn
+    vpn_s3_region: >-
+      {{ lookup('ansible.builtin.env', 'AWS_REGION')
+         | default(lookup('ansible.builtin.env', 'AWS_DEFAULT_REGION'), true)
+         | default('us-west-2', true) }}
+    # Empty: use credentials from the environment (~/.aws or AWS_*_KEY vars).
+    # amazon.aws refuses a profile name combined with env access keys, so set
+    # this only when you also unset AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY.
+    vpn_s3_profile: ""
+
+  pre_tasks:
+    - name: Require a public address for the client profiles
+      ansible.builtin.assert:
+        that:
+          - vpn_remote_host | length > 0
+        fail_msg: >-
+          Set vpn_remote_host to the public IP or DDNS name clients use to
+          reach the home network, e.g.
+          -e vpn_remote_host=home.example.com
+
+    - name: Check whether the VPN pool overlaps the homelab LAN
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - "-c"
+          - |
+            import ipaddress
+            import sys
+
+            lan = ipaddress.ip_network(sys.argv[1], strict=False)
+            vpn = ipaddress.ip_network(
+                "%s/%s" % (sys.argv[2], sys.argv[3]), strict=False
+            )
+            raise SystemExit(0 if not lan.overlaps(vpn) else 1)
+          - "{{ vpn_lan_cidr }}"
+          - "{{ vpn_openvpn_network }}"
+          - "{{ vpn_openvpn_netmask }}"
+      register: vpn_overlap_check
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      become: false
+      delegate_to: localhost
+
+    - name: Fail when the VPN pool overlaps the homelab LAN
+      ansible.builtin.assert:
+        that:
+          - vpn_overlap_check.rc == 0
+        fail_msg: >-
+          vpn_openvpn_network/vpn_openvpn_netmask
+          ({{ vpn_openvpn_network }}/{{ vpn_openvpn_netmask }}) overlaps
+          vpn_lan_cidr ({{ vpn_lan_cidr }}). Pick a different VPN tunnel
+          subnet, for example 10.42.0.0/24.
+
+  roles:
+    - role: harry.vpn.openvpn_server
+      vars:
+        openvpn_server_name: "{{ vpn_openvpn_name }}"
+        openvpn_server_port: "{{ vpn_openvpn_port }}"
+        openvpn_server_proto: "{{ vpn_openvpn_proto }}"
+        openvpn_server_network_address: "{{ vpn_openvpn_network }}"
+        openvpn_server_netmask: "{{ vpn_openvpn_netmask }}"
+        openvpn_server_push_routes:
+          - "{{ vpn_lan_cidr }}"
+        openvpn_server_push_dns: "{{ vpn_dns_servers }}"
+        openvpn_server_redirect_gateway: "{{ vpn_redirect_gateway }}"
+        openvpn_server_enable_nat: true
+        openvpn_server_clients: "{{ vpn_clients }}"
+        openvpn_server_remote_host: "{{ vpn_remote_host }}"
+        openvpn_server_client_dir: "{{ vpn_openvpn_client_dir }}"
+        openvpn_server_nat_interface: enx00e04c6800ec
+        openvpn_server_status_interval: 30
+        openvpn_server_crl: true
+        openvpn_server_duplicate_cn: true
+        openvpn_server_max_clients: 6
+        openvpn_server_extra_options:
+          - "mssfix 1400"        # hotspot/mobile clients, complements the TCPMSS clamp
+
+  tasks:
+    - name: Ensure the local client profile directory exists
+      ansible.builtin.file:
+        path: "{{ vpn_local_dir }}"
+        state: directory
+        mode: "0700"
+      delegate_to: localhost
+      become: false
+      when: not ansible_check_mode
+
+    - name: Read the generated client profiles
+      ansible.builtin.slurp:
+        src: "{{ vpn_openvpn_client_dir }}/{{ item.name }}.ovpn"
+      loop: "{{ vpn_clients }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: vpn_client_profiles
+      no_log: true
+      when: not ansible_check_mode
+
+    - name: Save the client profiles locally
+      ansible.builtin.copy:
+        content: "{{ item.content | b64decode }}"
+        dest: "{{ vpn_local_dir }}/{{ item.source | basename }}"
+        mode: "0600"
+      # In check mode the slurp above is skipped, so its results are skipped
+      # entries without content; filter them out instead of failing.
+      loop: "{{ vpn_client_profiles.results | rejectattr('skipped', 'defined') | list }}"
+      loop_control:
+        label: "{{ item.source | basename }}"
+      delegate_to: localhost
+      become: false
+      no_log: true
+      when: not ansible_check_mode
+
+    - name: Upload the client profiles to S3
+      amazon.aws.s3_object:
+        bucket: "{{ vpn_s3_bucket }}"
+        object: "{{ vpn_s3_prefix }}/{{ item.name }}.ovpn"
+        src: "{{ vpn_local_dir }}/{{ item.name }}.ovpn"
+        mode: put
+        region: "{{ vpn_s3_region }}"
+        # Explicitly empty by default; see vpn_s3_profile above.
+        profile: "{{ vpn_s3_profile }}"
+      loop: "{{ vpn_clients }}"
+      loop_control:
+        label: "{{ item.name }}"
+      delegate_to: localhost
+      become: false
+      # Profiles embed private keys; keep them out of the log.
+      no_log: true
+      when:
+        - not ansible_check_mode
+        - vpn_s3_bucket | length > 0
+
+    - name: Show the VPN details
+      ansible.builtin.debug:
+        msg:
+          - "VPN server: {{ vpn_remote_host }}:{{ vpn_openvpn_port }}/{{ vpn_openvpn_proto }}"
+          - "Home LAN routed over the VPN: {{ vpn_lan_cidr }}"
+          - "Client profiles: {{ vpn_local_dir }}"
+          - >-
+            {{ ('Profiles uploaded to s3://' ~ vpn_s3_bucket ~ '/'
+                ~ vpn_s3_prefix ~ '/') if (vpn_s3_bucket | length > 0)
+               else 'S3 upload disabled (vpn_s3_bucket is empty)' }}
+          - "Connect with: sudo openvpn --config {{ vpn_local_dir }}/{{ item.name }}.ovpn"
+      loop: "{{ vpn_clients }}"
+      loop_control:
+        label: "{{ item.name }}"
+      when: not ansible_check_mode

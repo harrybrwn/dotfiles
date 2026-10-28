@@ -1,0 +1,15 @@
+[Unit]
+Description=Reapply X11 keyboard autorepeat (xset r rate) on input hotplug
+Documentation=file:%h/.local/bin/kbd-repeat
+
+[Service]
+Type=simple
+Environment=KBD_REPEAT_CONF=%h/.config/kbd-repeat/rate
+ExecStart=%h/.local/bin/kbd-repeat
+Restart=on-failure
+RestartSec=5
+# 78 = EX_CONFIG, don't restart-loop on a missing/malformed rate file.
+RestartPreventExitStatus=78
+
+[Install]
+WantedBy=default.target

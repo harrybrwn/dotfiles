@@ -12,10 +12,20 @@
 #           vendor: '320f'
 #           product: '5055'
 
+- name: Assert at least one keyboard is defined
+  ansible.builtin.assert:
+    that:
+      - vial_keyboards is defined
+      - vial_keyboards | type_debug == 'list'
+      - vial_keyboards | length > 0
+    fail_msg: >-
+      'vial_keyboards' must be a list with at least one keyboard entry, e.g.
+      [{"name": "RDR Rainy 75", "vendor": "320f", "product": "5055"}]
+    quiet: true
+
 - name: Validate keyboard definitions
   ansible.builtin.assert:
     that:
-      - vial_keyboards | length > 0
       - item.vendor is defined
       - item.product is defined
       - item.vendor is match('^[0-9a-f]{4}$')

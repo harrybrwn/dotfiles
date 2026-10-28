@@ -17,7 +17,12 @@
     # - role: heroic
     #   heroic_version: 2.22.4
     - nvm
-    - vial # enable VIA for configuring my keyboard
+    - role: vial # enable VIA for configuring my keyboard
+      vars:
+        vial_keyboards:
+          - name: RDR Rainy 75
+            vendor: '320f'
+            product: '5055'
     - role: pi_coding_agent
       pi_coding_agent_npm_become: false
       pi_coding_agent_install_nodejs: false
@@ -180,6 +185,32 @@
         name: powertop.service
         scope: system
         enabled: true
+
+    - name: Create kbd-repeat config directory
+      ansible.builtin.file:
+        path: '{{ ansible_facts.user_dir }}/.config/kbd-repeat'
+        state: directory
+        mode: '0755'
+    - name: Configure keyboard repeat rate
+      ansible.builtin.copy:
+        content: |
+          # Keyboard repeat for `xset r rate <delay> <rate>`, in milliseconds.
+          # Keep in sync with the `xset r rate` line in ~/.config/i3/config.
+          300 80
+        dest: '{{ ansible_facts.user_dir }}/.config/kbd-repeat/rate'
+        owner: '{{ ansible_facts.user_id }}'
+        group: '{{ ansible_facts.user_id }}'
+        mode: '0644'
+    - name: Enable keyboard repeat watcher
+      ansible.builtin.systemd_service:
+        name: kbd-repeat.service
+        scope: user
+        enabled: true
+        state: started
+        daemon_reload: true
+      environment:
+        XDG_RUNTIME_DIR: /run/user/{{ ansible_facts.user_uid }}
+
     - name: Install Python Packages
       ansible.builtin.pip:
         name:

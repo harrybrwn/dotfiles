@@ -11,7 +11,7 @@ configurator can detect them without running as root.
 | `vial_udev_rule_path` | `/etc/udev/rules.d/99-vial.rules` | Where the rule file is written (overwrites existing). |
 | `vial_udev_mode` | `0660` | Default mode of the matched `hidraw` nodes. |
 | `vial_udev_group` | `users` | Default group of the matched `hidraw` nodes. |
-| `vial_keyboards` | `RDR Rainy 75` (`320f:5055`) | List of `name`, `vendor`, `product` (optional `mode`, `group`) entries. |
+| `vial_keyboards` | *required* | List of `name`, `vendor`, `product` (optional `mode`, `group`) entries; the role asserts at least one is given. |
 
 `vendor`/`product` are the lowercase 4 digit hex USB ids from `lsusb`; the
 keyboard must be connected over USB (Bluetooth/wireless dongles use different

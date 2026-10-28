@@ -1,0 +1,79 @@
+#!/bin/sh
+# kbd-repeat - reapply Xorg keyboard autorepeat settings on input hotplug.
+#
+# Xorg resets the core keyboard's autorepeat (delay/rate) to its compiled-in
+# defaults whenever a keyboard device is added, so "xset r rate" has to be
+# re-applied after plugging a keyboard back in. This watcher does that.
+#
+# The desired "<delay> <rate>" is read from $KBD_REPEAT_CONF (default
+# ${XDG_CONFIG_HOME:-~/.config}/kbd-repeat/rate). Blank lines and "#" comments
+# are ignored; the first remaining line wins, e.g. "300 80".
+# The file is re-read on every event, so edits take effect at the next hotplug
+# without restarting the service.
+#
+# Exit codes: 0 = monitor ended, 1 = xset/udev failure, 78 = bad config.
+
+set -eu
+
+CONF="${KBD_REPEAT_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/kbd-repeat/rate}"
+
+log() { printf 'kbd-repeat: %s\n' "$*" >&2; }
+
+# Print "<delay> <rate>" from $CONF; log the reason and return 1 if invalid.
+read_rate() {
+    if [ ! -r "$CONF" ]; then
+        log "cannot read rate file: $CONF"
+        return 1
+    fi
+
+    line=$(sed -e 's/#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$CONF" |
+        grep -v '^$' | head -n 1 || true)
+    if [ -z "$line" ]; then
+        log "no setting in $CONF (expected a line like '300 80')"
+        return 1
+    fi
+
+    # Word splitting is intended: the line is "<delay> <rate>".
+    # shellcheck disable=SC2086
+    set -- $line
+    if [ $# -ne 2 ]; then
+        log "expected '<delay> <rate>' in $CONF, got: '$line'"
+        return 1
+    fi
+    case "$1$2" in
+        *[!0-9]*)
+            log "non-numeric value in $CONF: '$line'"
+            return 1
+            ;;
+    esac
+
+    printf '%s %s\n' "$1" "$2"
+}
+
+apply() {
+    if ! rate=$(read_rate); then
+        return 1
+    fi
+    # shellcheck disable=SC2086
+    if xset r rate $rate; then
+        log "applied: xset r rate $rate"
+    else
+        log "xset failed - is DISPLAY set for this session?"
+        return 1
+    fi
+}
+
+if ! apply; then
+    exit 78 # EX_CONFIG, see RestartPreventExitStatus in the unit
+fi
+
+log "watching input devices (config: $CONF)"
+exec udevadm monitor --udev --subsystem-match=input |
+    while IFS= read -r event; do
+        case "$event" in
+            *" add "* | *" change "*) apply || true ;;
+        esac
+    done
+
+log "udev monitor ended unexpectedly"
+exit 1

@@ -7,7 +7,11 @@ vial_udev_mode: '0660'
 vial_udev_group: users
 
 # Keyboards to unlock for VIA/Vial (USB ids from `lsusb`).
-vial_keyboards:
-  - name: RDR Rainy 75
-    vendor: '320f'
-    product: '5055'
+# Required - pass from the playbook/inventory, e.g.
+#
+#   vial_keyboards:
+#     - name: RDR Rainy 75
+#       vendor: '320f'
+#       product: '5055'
+#
+# vial_keyboards: []

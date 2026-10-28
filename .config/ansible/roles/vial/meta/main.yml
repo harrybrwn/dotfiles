@@ -1,0 +1,18 @@
+---
+galaxy_info:
+  author: local
+  description: Udev rules granting user access to VIA/Vial keyboard raw HID interfaces
+  license: MIT
+  min_ansible_version: '2.14'
+  platforms:
+    - name: Debian
+      versions:
+        - all
+    - name: ArchLinux
+      versions:
+        - all
+  galaxy_tags:
+    - udev
+    - keyboard
+
+dependencies: []

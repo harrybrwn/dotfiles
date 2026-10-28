@@ -1,0 +1,13 @@
+---
+# Udev rule file granting the logged-in user access to VIA/Vial keyboards.
+vial_udev_rule_path: /etc/udev/rules.d/99-vial.rules
+
+# Default permissions/ownership applied to the hidraw nodes of matched keyboards.
+vial_udev_mode: '0660'
+vial_udev_group: users
+
+# Keyboards to unlock for VIA/Vial (USB ids from `lsusb`).
+vial_keyboards:
+  - name: RDR Rainy 75
+    vendor: '320f'
+    product: '5055'

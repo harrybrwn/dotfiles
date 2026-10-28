@@ -1,8 +1,3 @@
-# TODO:
-#   - add Heroic Games Launcher
-#     (https://heroicgameslauncher.com/downloads) https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher/releases/download/v2.18.1/Heroic-2.18.1-linux-amd64.deb
-#   - For better darkmode (especially in nautilus), run gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark'
-
 - name: Setup "cascadia" Laptop
   hosts: localhost
   become: false
@@ -19,7 +14,10 @@
     - role: nerdfont
       nerdfont_font: JetBrainsMono
       nerdfont_version: 3.4.0
+    # - role: heroic
+    #   heroic_version: 2.22.4
     - nvm
+    - vial # enable VIA for configuring my keyboard
     - role: pi_coding_agent
       pi_coding_agent_npm_become: false
       pi_coding_agent_install_nodejs: false

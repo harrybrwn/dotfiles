@@ -1,0 +1,5 @@
+# {{ ansible_managed }}
+{% for keyboard in vial_keyboards %}
+# {{ keyboard.name | default(keyboard.vendor ~ ':' ~ keyboard.product) }}
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="{{ keyboard.vendor }}", ATTRS{idProduct}=="{{ keyboard.product }}", MODE="{{ keyboard.mode | default(vial_udev_mode) }}", GROUP="{{ keyboard.group | default(vial_udev_group) }}", TAG+="uaccess", TAG+="udev-acl"
+{% endfor %}

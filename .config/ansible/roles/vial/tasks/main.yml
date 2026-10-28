@@ -1,0 +1,40 @@
+---
+# Grants non-root access to the raw HID (hidraw) interface of VIA/Vial
+# compatible keyboards, so the browser based configurator can talk to them.
+#
+# Example
+#
+# roles:
+#   - role: vial
+#     vars:
+#       vial_keyboards:
+#         - name: RDR Rainy 75
+#           vendor: '320f'
+#           product: '5055'
+
+- name: Validate keyboard definitions
+  ansible.builtin.assert:
+    that:
+      - vial_keyboards | length > 0
+      - item.vendor is defined
+      - item.product is defined
+      - item.vendor is match('^[0-9a-f]{4}$')
+      - item.product is match('^[0-9a-f]{4}$')
+    fail_msg: >-
+      Each entry in 'vial_keyboards' needs a 4 digit hex 'vendor' and
+      'product' id (lowercase, e.g. 320f / 5055) - got
+      {{ item | default({}) }}
+    quiet: true
+  loop: '{{ vial_keyboards }}'
+  loop_control:
+    label: '{{ item.name | default(item.vendor | default("?") ~ ":" ~ item.product | default("?")) }}'
+
+- name: Install udev rule for VIA/Vial keyboards
+  become: true
+  ansible.builtin.template:
+    src: 99-vial.rules.j2
+    dest: '{{ vial_udev_rule_path }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload udev rules

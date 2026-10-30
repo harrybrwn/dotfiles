@@ -57,6 +57,7 @@ return {
         "jsonls",                          -- json
         "gh_actions_ls",                   -- github actions
         --"asm_lsp",          -- GAS/NASM/Go assembly
+        "markdown_oxide",                  -- markdown
       },
     },
   },

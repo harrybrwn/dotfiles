@@ -27,6 +27,7 @@ local function enable()
     "gh_actions_ls",
     "templ",
     "texlab",
+    "markdown_oxide",
   })
 end
 

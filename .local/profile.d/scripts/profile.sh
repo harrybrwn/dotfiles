@@ -154,6 +154,8 @@ EOF
 			if [[ -n "${WORK_GO_PRIVATE}" ]]; then
 				local old
 				old="$(go env GOPRIVATE)"
+				go env -w GOPROXY=https://proxy.golang.org,https://riverqueue.com/goproxy,direct
+				go env -w GONOSUMDB=riverqueue.com/riverpro
 				go env -w GOPRIVATE="${old},${WORK_GO_PRIVATE}"
 				export GOPRIVATE="${WORK_GO_PRIVATE}"
 				log dbug "GOPRIVATE set to \"${WORK_GO_PRIVATE}\""

@@ -1,0 +1,23 @@
+[Unit]
+Description=Keep awake (block idle, sleep and lid-close suspend)
+Documentation=man:systemd-inhibit(1)
+
+[Service]
+Type=exec
+# `handle-lid-switch` is a low-level logind lock: logind always honours it,
+# EXCEPT that locks held by a process whose login session is not the active
+# seat session are skipped (manager_is_inhibited(..., ignore_inactive=true)).
+# A unit process belongs to no session, so logind treats it as globally
+# active and never skips it. That is why the lock lives here and not in a
+# forked background process.
+ExecStart=/usr/bin/systemd-inhibit \
+    --what=sleep:idle:handle-lid-switch \
+    --mode=block \
+    --who=keep-awake \
+    --why="keep-awake: stay awake with the lid closed" \
+    /usr/bin/sleep infinity
+Restart=on-failure
+RestartSec=2
+# The lock is bound to this unit's cgroup, so stopping the unit always
+# releases it (and kills the `sleep infinity` child with it).
+KillMode=control-group

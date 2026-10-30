@@ -1,0 +1,15 @@
+[Unit]
+Description=keep-awake sampler (suspend counter + network reachability)
+Documentation=man:systemd-inhibit(1)
+PartOf=keep-awake.service
+After=keep-awake.service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/keep-awake _watch
+Restart=on-failure
+RestartSec=10
+Nice=15
+
+[Install]
+WantedBy=default.target

@@ -11,13 +11,30 @@
 # The file is re-read on every event, so edits take effect at the next hotplug
 # without restarting the service.
 #
-# Exit codes: 0 = monitor ended, 1 = xset/udev failure, 78 = bad config.
+# The X server may not exist yet when the unit starts (systemd --user starts
+# before lightdm exports DISPLAY), so startup waits for a reachable display
+# for up to $KBD_REPEAT_X_TIMEOUT seconds (default 60) and then exits 1, which
+# the unit retries via Restart=on-failure.
+#
+# Exit codes: 0 = monitor ended, 1 = transient failure (no X / xset / udev),
+#             78 = bad config file (not restarted, see RestartPreventExitStatus).
 
 set -eu
 
 CONF="${KBD_REPEAT_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/kbd-repeat/rate}"
+X_TIMEOUT="${KBD_REPEAT_X_TIMEOUT:-60}"
+POLL="${KBD_REPEAT_POLL:-1}"
 
 log() { printf 'kbd-repeat: %s\n' "$*" >&2; }
+
+# The user manager environment often has no (or a stale) XAUTHORITY early in
+# the session; fall back to the per-user cookie file when that is readable.
+if [ -z "${XAUTHORITY:-}" ] || [ ! -r "${XAUTHORITY:-}" ]; then
+    if [ -r "$HOME/.Xauthority" ]; then
+        XAUTHORITY="$HOME/.Xauthority"
+    fi
+fi
+export XAUTHORITY
 
 # Print "<delay> <rate>" from $CONF; log the reason and return 1 if invalid.
 read_rate() {
@@ -50,22 +67,54 @@ read_rate() {
     printf '%s %s\n' "$1" "$2"
 }
 
+# Candidate displays: $DISPLAY first, then every live X socket. Environment
+# variables of the unit are unreliable this early, the sockets are not.
+list_displays() {
+    if [ -n "${DISPLAY:-}" ]; then
+        printf '%s\n' "$DISPLAY"
+    fi
+    for socket in /tmp/.X11-unix/X*; do
+        [ -S "$socket" ] || continue
+        display=":${socket##*/X}"
+        [ "$display" = "${DISPLAY:-}" ] || printf '%s\n' "$display"
+    done
+}
+
+# Try the rate on every reachable display; returns 0 on the first success.
+apply_rate() {
+    for display in $(list_displays); do
+        # shellcheck disable=SC2086 # $1 is a validated "<delay> <rate>"
+        if DISPLAY="$display" xset r rate $1 2>/dev/null; then
+						# TODO: I want to log the event that comes from udevadm.
+            log "applied: DISPLAY=$display xset r rate $1"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Re-read the config and try to apply it to any reachable display.
 apply() {
     if ! rate=$(read_rate); then
         return 1
     fi
-    # shellcheck disable=SC2086
-    if xset r rate $rate; then
-        log "applied: xset r rate $rate"
-    else
-        log "xset failed - is DISPLAY set for this session?"
+
+    if ! apply_rate "$rate"; then
+        log "no reachable X display"
         return 1
     fi
 }
 
-if ! apply; then
-    exit 78 # EX_CONFIG, see RestartPreventExitStatus in the unit
-fi
+rate=$(read_rate) || exit 78
+
+deadline=$(($(date +%s) + X_TIMEOUT))
+while ! apply_rate "$rate"; do
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+        log "no reachable X display after ${X_TIMEOUT}s, giving up"
+        exit 1
+    fi
+    sleep "$POLL"
+done
 
 log "watching input devices (config: $CONF)"
 exec udevadm monitor --udev --subsystem-match=input |

@@ -1,107 +1,717 @@
 #!/usr/bin/env bash
-# Toggle a systemd sleep inhibitor so the machine stays awake with the
-# display off and while the lid is closed.
+# keep-awake - keep long-running jobs alive with the laptop lid closed.
+#
+# Two different problems get in the way of "run with the lid shut", and this
+# handles both:
+#
+# 1. Suspend. The lock is taken by a systemd user unit (keep-awake.service)
+#    instead of a forked background process. systemd-logind always honours
+#    low-level locks such as "handle-lid-switch", *except* that locks held by
+#    a process whose login session is not the seat's active session are
+#    skipped (manager_is_inhibited(..., ignore_inactive=true)). A lock taken
+#    from a terminal silently stops counting as soon as that session is no
+#    longer active (VT switch, greeter, another session taking the seat). A
+#    unit process belongs to no session at all, which logind treats as
+#    "globally active", so its lock is never skipped. Unit state is also
+#    authoritative: no PID files, no leaked locks after a crash.
+#
+# 2. The network going deaf while the machine stays awake. iwlwifi with
+#    802.11 power saving parks the radio when the panel is off and traffic
+#    goes quiet, which stalls long-lived sockets (bot gateways, WebSockets,
+#    SSH). While enabled, keep-awake samples every 20s: the suspend counter,
+#    the Wi-Fi state and a probe. The probe keeps the link warm and the
+#    samples answer "did it suspend, or only lose the network?".
+#    `keep-awake doctor` interprets them; `keep-awake log` shows them raw.
+#
+# 3. The panel staying lit. Inhibitor locks only cover sleep; they do not
+#    touch the backlight, so with the machine awake the LCD can glow all day.
+#    `keep-awake on --dim[=PERCENT]` dims the hardware backlight once the X
+#    session has been idle for KEEP_AWAKE_DIM_AFTER seconds (default 60) or is
+#    locked, and restores the exact previous value on any activity. Nothing
+#    about sleeping, lid handling or the sampler changes.
 
 set -u
 
-readonly STATE_DIR="${XDG_RUNTIME_DIR:-/tmp}"
-readonly PID_FILE="$STATE_DIR/keep-awake.pid"
-readonly LOG_FILE="$STATE_DIR/keep-awake.log"
+# systemd user units get a minimal PATH without the sbin directories; `iw`
+# lives there, so widen it instead of relying on the caller's environment.
+PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"
+
+readonly UNIT="keep-awake.service"
+readonly WATCH_UNIT="keep-awake-watch.service"
+readonly LOCK_WHO="keep-awake"
+readonly WHAT_ARG="sleep:idle:handle-lid-switch"
+
+readonly STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/keep-awake"
+readonly WATCH_LOG="$STATE_DIR/watch.log"
+readonly RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"
+readonly BASELINE_FILE="$RUNTIME_DIR/keep-awake.baseline"
+readonly FALLBACK_PID="$RUNTIME_DIR/keep-awake.pid"
+
+readonly INTERVAL="${KEEP_AWAKE_INTERVAL:-20}"
+readonly PROBE_HOST="${KEEP_AWAKE_PROBE:-1.1.1.1}"
+
+# Dimming: DIM_FLAG holds "percent" and "idle seconds" while enabled,
+# DIM_STATE holds the brightness to put back.
+readonly DIM_FLAG="$RUNTIME_DIR/keep-awake.dim"
+readonly DIM_STATE="$RUNTIME_DIR/keep-awake.dim.saved"
+readonly DIM_PERCENT="${KEEP_AWAKE_DIM_PERCENT:-10}"
+readonly DIM_AFTER="${KEEP_AWAKE_DIM_AFTER:-60}"
 
 usage() {
     cat <<'EOF'
-Usage: keep-awake [on|off|toggle|status]
+Usage: keep-awake [on [--no-watch] [--dim[=PERCENT]] | off | toggle
+                   | status | doctor | log [N]]
 
-  on       Prevent idle sleep, suspend, and lid-close sleep.
-  off      Release the inhibitor.
+  on       Block idle sleep, suspend, and lid-close suspend. Also starts the
+           sampler that keeps long-lived network sockets warm and records
+           whether the machine slept while it should not have.
+           --no-watch  do not start the sampler
+           --dim       also dim the backlight to 10% after 60s without X
+                       input, restoring the previous level on activity
+           --dim=N     same, but to N percent (never above current level)
+                       needs the sampler, so not usable with --no-watch
+  off      Release the lock and stop the sampler.
   toggle   Switch between on and off (the default).
-  status   Show the current state.
+  status   Show the current state, including suspends since enabling.
+  doctor   Explain why jobs still die: lid lock, suspend counter, Wi-Fi
+           power saving, and the last samples.
+  log      Show the sampler log (last 40 lines, or N lines if given).
+
+Environment: KEEP_AWAKE_INTERVAL (seconds, default 20)
+             KEEP_AWAKE_PROBE (probe address, default 1.1.1.1)
+             KEEP_AWAKE_DIM_PERCENT (default 10)
+             KEEP_AWAKE_DIM_AFTER (idle seconds before dimming, default 60)
 EOF
 }
 
-running_pid() {
-    [[ -r "$PID_FILE" ]] || return 1
-    local pid
-    pid=$(<"$PID_FILE")
-    [[ "$pid" =~ ^[0-9]+$ ]] || return 1
-    kill -0 "$pid" 2>/dev/null || return 1
-
-    # Only accept our own inhibitor process; do not kill an unrelated PID
-    # if the runtime directory was reused after a crash or reboot.
-    [[ -r "/proc/$pid/cmdline" ]] || return 1
-    tr '\0' ' ' <"/proc/$pid/cmdline" | grep -Fq -- 'systemd-inhibit'
+die() {
+    printf 'keep-awake: %s\n' "$*" >&2
+    exit 1
 }
 
-clear_stale_pid() {
-    if [[ -e "$PID_FILE" ]] && ! running_pid; then
-        rm -f -- "$PID_FILE"
+have() { command -v "$1" >/dev/null 2>&1; }
+
+user_bus_ok() { systemctl --user show-environment >/dev/null 2>&1; }
+
+unit_installed() { systemctl --user cat "$UNIT" >/dev/null 2>&1; }
+
+# --- system facts -----------------------------------------------------------
+
+suspend_count() {
+    local n
+    n=$(cat /sys/power/suspend_stats/success 2>/dev/null) || return 0
+    [[ "$n" =~ ^[0-9]+$ ]] && printf '%s' "$n"
+}
+
+wifi_iface() {
+    local d
+    for d in /sys/class/net/*/wireless; do
+        [[ -e "$d" ]] || continue
+        d=${d%/wireless}
+        printf '%s' "${d##*/}"
+        return 0
+    done
+}
+
+wifi_powersave() {
+    local ifc=$1
+    have iw || return 0
+    iw dev "$ifc" get power_save 2>/dev/null | sed -n 's/^Power save: //p'
+}
+
+nm_state() {
+    local ifc=$1
+    have nmcli || return 0
+    nmcli -t -f GENERAL.STATE device show "$ifc" 2>/dev/null |
+        head -n1 | cut -d: -f2-
+}
+
+nm_connection() {
+    local ifc=$1
+    have nmcli || return 0
+    nmcli -t -f GENERAL.CONNECTION device show "$ifc" 2>/dev/null |
+        head -n1 | cut -d: -f2-
+}
+
+lid_switch() {
+    local f
+    for f in /proc/acpi/button/lid/*/state; do
+        [[ -r "$f" ]] || continue
+        printf '%s (%s)' "$f" "$(tr -d ' \n' <"$f")"
+        return 0
+    done
+}
+
+# Must be read while the lock is held, hence the recorded baseline.
+suspends_since_baseline() {
+    local cur base
+    cur=$(suspend_count)
+    [[ -n "$cur" ]] || return 0
+    base=$(cat "$BASELINE_FILE" 2>/dev/null) || return 0
+    [[ "$base" =~ ^[0-9]+$ ]] || return 0
+    printf '%s' "$((cur - base))"
+}
+
+probe() {
+    local out rtt
+    if have ping && out=$(ping -n -c1 -W2 "$PROBE_HOST" 2>/dev/null); then
+        rtt=$(printf '%s\n' "$out" | sed -n 's/.*time=\([0-9.]*\) *ms.*/\1/p' | head -n1)
+        if [[ -n "$rtt" ]]; then printf '%sms' "$rtt"; else printf 'ok'; fi
+        return 0
     fi
+    if timeout 2 bash -c "exec 3<>/dev/tcp/$PROBE_HOST/53" 2>/dev/null; then
+        printf 'ok(tcp)'
+        return 0
+    fi
+    printf 'FAIL'
+    return 1
 }
 
-turn_on() {
-    clear_stale_pid
-    if running_pid; then
-        echo "Keep-awake is already on (PID $(<"$PID_FILE"))."
+# --- display ---------------------------------------------------------------
+
+brightness_get() { have brightnessctl && brightnessctl -n get 2>/dev/null; }
+brightness_max() { have brightnessctl && brightnessctl -n max 2>/dev/null; }
+
+brightness_set() {
+    have brightnessctl || return 1
+    brightnessctl -n set "$1" >/dev/null 2>&1
+}
+
+# X screen saver idle time in ms; empty when there is no usable display.
+readonly XIDLE_PY='
+import ctypes, sys
+try:
+    X = ctypes.CDLL("libX11.so.6")
+    S = ctypes.CDLL("libXss.so.1")
+except OSError:
+    sys.exit(1)
+class Info(ctypes.Structure):
+    _fields_ = [("window", ctypes.c_ulong), ("saver_window", ctypes.c_ulong),
+                ("state", ctypes.c_int), ("kind", ctypes.c_int),
+                ("til_or_since", ctypes.c_ulong), ("idle", ctypes.c_ulong),
+                ("event_mask", ctypes.c_ulong)]
+X.XOpenDisplay.restype = ctypes.c_void_p
+X.XOpenDisplay.argtypes = [ctypes.c_char_p]
+X.XRootWindow.restype = ctypes.c_ulong
+X.XRootWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+S.XScreenSaverAllocInfo.restype = ctypes.POINTER(Info)
+S.XScreenSaverQueryInfo.argtypes = [ctypes.c_void_p, ctypes.c_ulong,
+                                    ctypes.POINTER(Info)]
+d = X.XOpenDisplay(None)
+if not d:
+    sys.exit(1)
+i = S.XScreenSaverAllocInfo()
+if not i or not S.XScreenSaverQueryInfo(d, X.XRootWindow(d, 0), i):
+    sys.exit(1)
+print(i.contents.idle)
+'
+
+x_idle_ms() {
+    have python3 || return 0
+    [[ -n "${DISPLAY:-}" ]] || return 0
+    python3 -c "$XIDLE_PY" 2>/dev/null
+}
+
+session_locked() {
+    if have pgrep && pgrep -x physlock >/dev/null 2>&1; then
+        return 0
+    fi
+    have loginctl || return 1
+    local sid
+    sid=$(loginctl list-sessions --no-legend 2>/dev/null |
+        awk -v u="${USER:-$(id -un)}" '$3 == u { print $1; exit }')
+    [[ -n "$sid" ]] || return 1
+    [[ "$(loginctl show-session "$sid" -p LockedHint --value 2>/dev/null)" == "yes" ]]
+}
+
+# Away = no X input for the configured idle period. When the idle time cannot
+# be read (no display in the sampler's environment), fall back to lock state.
+away_now() {
+    local after=$1 idle
+    idle=$(x_idle_ms)
+    if [[ -n "$idle" ]]; then
+        ((idle >= after * 1000))
+        return
+    fi
+    session_locked
+}
+
+undim_tick() {
+    local saved
+    [[ -s "$DIM_STATE" ]] || return 0
+    saved=$(<"$DIM_STATE")
+    rm -f -- "$DIM_STATE"
+    [[ "$saved" =~ ^[0-9]+$ ]] || return 0
+    brightness_set "$saved"
+}
+
+dim_tick() {
+    local pct=$1 after=$2 cur maxv target
+    cur=$(brightness_get)
+    [[ "$cur" =~ ^[0-9]+$ ]] || return 0
+
+    if ! away_now "$after"; then
+        undim_tick
         return 0
     fi
 
-    command -v systemd-inhibit >/dev/null 2>&1 || {
-        echo "Error: systemd-inhibit is not installed or not in PATH." >&2
-        return 1
-    }
+    maxv=$(brightness_max)
+    [[ "$maxv" =~ ^[0-9]+$ ]] || return 0
+    target=$((maxv * pct / 100))
+    ((target < 1)) && target=1
+    # Never brighten, and remember the value to restore first.
+    ((cur <= target)) && return 0
+    [[ -e "$DIM_STATE" ]] || printf '%s\n' "$cur" >"$DIM_STATE"
+    brightness_set "$target"
+}
 
-    # handle-lid-switch prevents logind from acting on a closed lid. The
-    # sleep/idle inhibitors cover explicit suspend and display-idle sleep.
-    nohup systemd-inhibit \
-        --what=idle:sleep:handle-lid-switch \
+# --- lock bookkeeping -------------------------------------------------------
+
+# WHAT field of the keep-awake lock as logind sees it; empty when absent.
+lock_what() {
+    have systemd-inhibit || return 0
+    systemd-inhibit --list --no-legend 2>/dev/null |
+        awk -v who="$LOCK_WHO" '$1 == who { print $6; exit }'
+}
+
+unit_pid() {
+    systemctl --user show -p MainPID --value "$UNIT" 2>/dev/null
+}
+
+# Session a PID belongs to; "none" means logind treats its locks as globally
+# active, which is exactly what we want for a lid lock.
+pid_session() {
+    local pid=$1
+    [[ -n "$pid" && "$pid" != "0" ]] || return 0
+    have busctl || return 0
+    if busctl call org.freedesktop.login1 /org/freedesktop/login1 \
+        org.freedesktop.login1.Manager GetSessionByPID u "$pid" >/dev/null 2>&1; then
+        printf 'session'
+    else
+        printf 'none'
+    fi
+}
+
+fallback_alive() {
+    local pid
+    [[ -r "$FALLBACK_PID" ]] || return 1
+    pid=$(<"$FALLBACK_PID")
+    [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+    kill -0 "$pid" 2>/dev/null || return 1
+    tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -Fq -- 'systemd-inhibit'
+}
+
+is_on() {
+    if unit_installed && systemctl --user is-active --quiet "$UNIT"; then
+        return 0
+    fi
+    fallback_alive
+}
+
+# Only used when there is no reachable systemd user manager (raw TTY, etc).
+start_fallback() {
+    local pid runner=()
+    have setsid && runner=(setsid)
+    "${runner[@]}" systemd-inhibit \
+        --what="$WHAT_ARG" \
         --mode=block \
-        --why="keep-awake toggle enabled" \
-        sleep infinity \
-        >>"$LOG_FILE" 2>&1 &
-    local pid=$!
-    printf '%s\n' "$pid" >"$PID_FILE"
+        --who="$LOCK_WHO" \
+        --why="keep-awake: stay awake with the lid closed" \
+        /usr/bin/sleep infinity >>"$STATE_DIR/fallback.log" 2>&1 &
+    pid=$!
+    printf '%s\n' "$pid" >"$FALLBACK_PID"
+    sleep 0.2
+    if ! fallback_alive; then
+        rm -f -- "$FALLBACK_PID"
+        die "could not start the inhibitor (see $STATE_DIR/fallback.log)"
+    fi
+}
 
-    # Give systemd-inhibit a moment to fail (for example, outside a systemd
-    # user/session environment) rather than reporting a false success.
-    sleep 0.1
-    if ! running_pid; then
-        rm -f -- "$PID_FILE"
-        echo "Error: could not start the sleep inhibitor." >&2
-        return 1
+stop_fallback() {
+    local pid
+    if fallback_alive; then
+        pid=$(<"$FALLBACK_PID")
+        # Kill the whole group so the payload cannot keep the lock alive.
+        kill -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
+    fi
+    rm -f -- "$FALLBACK_PID"
+}
+
+print_network_note() {
+    local ifc ps
+    ifc=$(wifi_iface)
+    [[ -n "$ifc" ]] || return 0
+    ps=$(wifi_powersave "$ifc")
+    if [[ "$ps" == "on" ]]; then
+        printf '  network:  %s power save is ON - long-lived sockets can still\n' "$ifc"
+        printf '            stall while the lid is shut; run "keep-awake doctor"\n'
+    else
+        printf '  network:  %s power save %s\n' "$ifc" "${ps:-unknown}"
+    fi
+}
+
+# --- commands ---------------------------------------------------------------
+
+turn_on() {
+    local watch=1 tries=40 dim="" arg
+    for arg in "$@"; do
+        case "$arg" in
+            --no-watch) watch=0 ;;
+            --dim) dim="$DIM_PERCENT" ;;
+            --dim=*) dim="${arg#--dim=}" ;;
+            "") ;;
+            *) die "unknown option for on: $arg" ;;
+        esac
+    done
+    if [[ -n "$dim" ]]; then
+        [[ "$dim" =~ ^[0-9]+$ ]] || die "--dim needs a number, got: $dim"
+        have brightnessctl || die "--dim needs brightnessctl"
+        ((watch)) || die "--dim is driven by the sampler; drop --no-watch"
     fi
 
-    echo "Keep-awake is on (lid close and sleep are inhibited)."
+    have systemd-inhibit || die "systemd-inhibit is not installed"
+    mkdir -p -- "$STATE_DIR" || die "cannot create $STATE_DIR"
+
+    if ! user_bus_ok || ! unit_installed; then
+        start_fallback
+        printf 'Keep-awake is on (fallback: no systemd user manager).\n'
+        return 0
+    fi
+
+    systemctl --user start "$UNIT" || die "failed to start $UNIT"
+
+    while ((tries-- > 0)); do
+        [[ -n "$(lock_what)" ]] && break
+        sleep 0.05
+    done
+    if [[ -z "$(lock_what)" ]]; then
+        systemctl --user stop "$UNIT" >/dev/null 2>&1
+        die "the inhibitor did not register (see: journalctl --user -u $UNIT)"
+    fi
+
+    suspend_count >"$BASELINE_FILE"
+
+    # The sampler runs from the user manager, which needs the X display to
+    # read the idle time.
+    if [[ -n "$dim" ]]; then
+        if [[ -n "${DISPLAY:-}" ]]; then
+            systemctl --user import-environment DISPLAY XAUTHORITY >/dev/null 2>&1 || true
+        fi
+        printf '%s\n%s\n' "$dim" "$DIM_AFTER" >"$DIM_FLAG"
+    else
+        rm -f -- "$DIM_FLAG"
+        undim_tick
+    fi
+
+    if ((watch)); then
+        systemctl --user start "$WATCH_UNIT" >/dev/null 2>&1 || true
+    else
+        systemctl --user stop "$WATCH_UNIT" >/dev/null 2>&1 || true
+        undim_tick
+    fi
+
+    printf 'Keep-awake is on.\n'
+    printf '  lock:     %s (block), held by %s\n' "$(lock_what)" "$UNIT"
+    printf '  suspends: %s since enabling\n' "$(suspends_since_baseline)"
+    print_display_note
+    print_network_note
+}
+
+print_display_note() {
+    local pct after cur maxv state
+    [[ -r "$DIM_FLAG" ]] || return 0
+    pct=$(sed -n 1p "$DIM_FLAG")
+    after=$(sed -n 2p "$DIM_FLAG")
+    cur=$(brightness_get)
+    maxv=$(brightness_max)
+    [[ -e "$DIM_STATE" ]] && state="dimmed" || state="bright"
+    printf '  display:  %s%% after %ss idle, now %s (%s/%s)\n' \
+        "$pct" "$after" "$state" "${cur:-?}" "${maxv:-?}"
 }
 
 turn_off() {
-    clear_stale_pid
-    if ! running_pid; then
-        rm -f -- "$PID_FILE"
-        echo "Keep-awake is already off."
+    local was_on=0 suspends=""
+    is_on && was_on=1
+    ((was_on)) && suspends=$(suspends_since_baseline)
+
+    if user_bus_ok && unit_installed; then
+        systemctl --user stop "$WATCH_UNIT" >/dev/null 2>&1 || true
+        systemctl --user stop "$UNIT" >/dev/null 2>&1 || true
+    fi
+    stop_fallback
+    undim_tick
+    rm -f -- "$BASELINE_FILE" "$DIM_FLAG"
+
+    if ((was_on)); then
+        printf 'Keep-awake is off.\n'
+        [[ -n "$suspends" ]] && printf '  suspends while it was on: %s\n' "$suspends"
         return 0
     fi
-
-    local pid
-    pid=$(<"$PID_FILE")
-    kill "$pid" 2>/dev/null || true
-    rm -f -- "$PID_FILE"
-    echo "Keep-awake is off."
+    printf 'Keep-awake is already off.\n'
 }
 
 status() {
-    clear_stale_pid
-    if running_pid; then
-        echo "on (PID $(<"$PID_FILE"))"
+    local session
+    if is_on; then
+        printf 'on\n'
+        printf '  lock:     %s\n' "$(lock_what)"
+        session=$(pid_session "$(unit_pid)")
+        [[ -n "$session" ]] && printf '  holder:   %s, login session: %s\n' \
+            "$UNIT" "$session"
+        printf '  suspends: %s since enabling\n' "$(suspends_since_baseline)"
+        print_display_note
+        if systemctl --user is-active --quiet "$WATCH_UNIT" 2>/dev/null; then
+            printf '  sampler:  every %ss -> %s\n' "$INTERVAL" "$WATCH_LOG"
+            [[ -r "$WATCH_LOG" ]] && printf '            last: %s\n' \
+                "$(tail -n1 "$WATCH_LOG")"
+        else
+            printf '  sampler:  not running\n'
+        fi
+        print_network_note
     else
-        echo "off"
+        printf 'off\n'
     fi
 }
 
+doctor() {
+    local ifc what line pid session cur base suspends bcur bmax idle
+    local dn_pct dn_target
+    local total fails gaps last size conn problems=0
+
+    printf 'keep-awake doctor\n\nlid lock\n'
+
+    what=$(lock_what)
+    if [[ -n "$what" ]]; then
+        printf '  ok    lock registered: %s (block)\n' "$what"
+        pid=$(unit_pid)
+        session=$(pid_session "$pid")
+        if [[ "$session" == "none" ]]; then
+            printf '  ok    holder PID %s is in no login session, so logind always\n' "$pid"
+            printf '        honours the lid lock (it is never skipped as inactive)\n'
+        else
+            printf '  warn  holder PID %s is in a login session; logind skips lid\n' "$pid"
+            printf '        locks from sessions that are not the active one\n'
+        fi
+    else
+        printf '  fail  no keep-awake lid lock is held (keep-awake is off)\n'
+        problems=$((problems + 1))
+    fi
+
+    line=$(lid_switch)
+    if [[ -n "$line" ]]; then
+        printf '  ok    lid switch: %s\n' "$line"
+    else
+        printf '  warn  no ACPI lid switch found; lid handling is firmware only\n'
+    fi
+
+    printf '\nsuspend accounting\n'
+    cur=$(suspend_count)
+    base=$(cat "$BASELINE_FILE" 2>/dev/null || true)
+    if [[ -n "$cur" ]]; then
+        printf '  info  suspend counter now: %s\n' "$cur"
+        if [[ "$base" =~ ^[0-9]+$ ]]; then
+            suspends=$((cur - base))
+            printf '  info  counter at enable:   %s\n' "$base"
+            if ((suspends > 0)); then
+                printf '  fail  the machine suspended %s time(s) while keep-awake was\n' "$suspends"
+                printf '        on; a suspend breaks long-lived sockets even though\n'
+                printf '        the process survives it\n'
+                problems=$((problems + 1))
+            else
+                printf '  ok    no suspend since keep-awake was turned on\n'
+            fi
+        else
+            printf '  info  no baseline recorded (not enabled from this boot/session)\n'
+        fi
+    else
+        printf '  warn  /sys/power/suspend_stats is unavailable\n'
+    fi
+
+    printf '\nwifi / network\n'
+    ifc=$(wifi_iface)
+    if [[ -n "$ifc" ]]; then
+        conn=$(nm_connection "$ifc")
+        printf '  info  %s: state=%s connection=%s power_save=%s\n' \
+            "$ifc" "$(nm_state "$ifc")" "$conn" "$(wifi_powersave "$ifc")"
+        if [[ "$(wifi_powersave "$ifc")" == "on" ]]; then
+            printf '  warn  802.11 power saving is ON. With the panel off and no\n'
+            printf '        traffic the radio parks, heartbeats are delayed, and bot\n'
+            printf '        gateways / WebSockets / SSH links drop while the machine\n'
+            printf '        is still awake.\n'
+            printf '  fix   turn it off, once (needs root):\n'
+            printf '          sudo nmcli connection modify %s 802-11-wireless.powersave 2\n' \
+                "$(printf '%q' "$conn")"
+            printf '          sudo nmcli connection up %s\n' "$(printf '%q' "$conn")"
+            printf '        or for every connection:\n'
+            printf '          echo "[connection]" | sudo tee \\\n'
+            printf '            /etc/NetworkManager/conf.d/wifi-powersave-off.conf\n'
+            printf '          echo "wifi.powersave = 2" | sudo tee -a \\\n'
+            printf '            /etc/NetworkManager/conf.d/wifi-powersave-off.conf\n'
+            printf '          sudo systemctl reload NetworkManager\n'
+            problems=$((problems + 1))
+        else
+            printf '  ok    power saving is off for %s\n' "$ifc"
+        fi
+    else
+        printf '  info  no wireless interface\n'
+    fi
+
+    printf '\ndisplay\n'
+    bcur=$(brightness_get)
+    bmax=$(brightness_max)
+    if [[ -n "$bcur" ]]; then
+        printf '  info  backlight now: %s/%s\n' "$bcur" "${bmax:-?}"
+    else
+        printf '  warn  brightnessctl missing; --dim cannot drive the backlight\n'
+    fi
+    if [[ -r "$DIM_FLAG" ]]; then
+        dn_pct=$(sed -n 1p "$DIM_FLAG")
+        if [[ -e "$DIM_STATE" ]]; then
+            printf '  ok    dim enabled: %s%% after %ss idle, panel is dimmed now\n' \
+                "$dn_pct" "$(sed -n 2p "$DIM_FLAG")"
+        else
+            printf '  ok    dim enabled: %s%% after %ss idle, panel is bright now\n' \
+                "$dn_pct" "$(sed -n 2p "$DIM_FLAG")"
+        fi
+        if [[ "$bcur" =~ ^[0-9]+$ && "$bmax" =~ ^[0-9]+$ ]]; then
+            dn_target=$((bmax * dn_pct / 100))
+            if ((bcur <= dn_target)); then
+                printf '  info  backlight (%s) is already at or below that level (%s),\n' \
+                    "$bcur" "$dn_target"
+                printf '        so dimming changes nothing until it is turned up\n'
+            fi
+        fi
+    else
+        printf '  info  dim disabled (enable with: keep-awake on --dim)\n'
+    fi
+    idle=$(x_idle_ms)
+    if [[ -n "$idle" ]]; then
+        printf '  ok    X idle readable: %sms now, so dimming follows real idleness\n' \
+            "$idle"
+    else
+        printf '  warn  X idle unreadable (no DISPLAY, or no python3/libXss): dimming\n'
+        printf '        then only triggers while the screen is locked\n'
+    fi
+    if session_locked; then
+        printf '  info  the screen is locked right now\n'
+    fi
+
+    printf '\nsamples (%s)\n' "$WATCH_LOG"
+    if [[ -r "$WATCH_LOG" ]]; then
+        total=$(wc -l <"$WATCH_LOG")
+        fails=$(grep -c 'probe=FAIL' "$WATCH_LOG" || true)
+        gaps=$(grep -c 'gap=' "$WATCH_LOG" || true)
+        size=$(stat -c %s "$WATCH_LOG" 2>/dev/null || echo 0)
+        last=$(tail -n1 "$WATCH_LOG")
+        printf '  info  samples=%s failures=%s stalls=%s bytes=%s\n' \
+            "${total:-0}" "${fails:-0}" "${gaps:-0}" "${size:-0}"
+        printf '        last: %s\n' "$last"
+        if [[ "${fails:-0}" != "0" ]]; then
+            printf '  fail  the network went unreachable while the machine was\n'
+            printf '        awake - that kills the job, not suspend\n'
+            problems=$((problems + 1))
+        fi
+        if [[ "${gaps:-0}" != "0" ]]; then
+            printf '  warn  the sampler itself was starved/frozen at least once\n'
+        fi
+        printf '  info  full detail: keep-awake log\n'
+    else
+        printf '  info  no samples yet (the sampler runs only while keep-awake is on)\n'
+    fi
+
+    printf '\n'
+    if ((problems == 0)); then
+        printf 'No problems found.\n'
+    else
+        printf '%s problem(s) found above.\n' "$problems"
+    fi
+    return 0
+}
+
+show_log() {
+    local n=${1:-40}
+    [[ -r "$WATCH_LOG" ]] || die "no log yet at $WATCH_LOG"
+    tail -n "$n" "$WATCH_LOG"
+}
+
+# Sampler: proves what actually happens while the lid is shut, and drives the
+# optional backlight dimming.
+watch_loop() {
+    mkdir -p -- "$STATE_DIR" || die "cannot create $STATE_DIR"
+    # Never inherit a dimmed panel from an earlier run.
+    undim_tick
+
+    local ifc prev=0 now gap sus state psave result size dimstr
+    local dim=0 dim_pct=0 dim_after=$DIM_AFTER
+    if [[ -r "$DIM_FLAG" ]] && have brightnessctl; then
+        { read -r dim_pct; read -r dim_after; } <"$DIM_FLAG"
+        [[ "$dim_pct" =~ ^[0-9]+$ ]] || dim_pct=$DIM_PERCENT
+        [[ "$dim_after" =~ ^[0-9]+$ ]] || dim_after=$DIM_AFTER
+        dim=1
+    fi
+    ifc=$(wifi_iface)
+
+    while :; do
+        now=$(date +%s)
+        ((dim)) && dim_tick "$dim_pct" "$dim_after"
+
+        if ((prev == 0 || now - prev >= INTERVAL - 1)); then
+            sus=$(suspend_count)
+
+            if [[ -n "$ifc" ]]; then
+                state=$(nm_state "$ifc")
+                state=${state// /_}
+                psave=$(wifi_powersave "$ifc")
+            else
+                state="no-wifi"
+                psave="-"
+            fi
+
+            result=$(probe) || true
+
+            if ((dim)); then
+                [[ -e "$DIM_STATE" ]] && dimstr=dimmed || dimstr=bright
+            else
+                dimstr="-"
+            fi
+
+            gap=""
+            if ((prev > 0 && now - prev > 45)); then
+                gap=" gap=$((now - prev))s"
+            fi
+
+            printf '%s suspends=%s wifi=%s psave=%s probe=%s dim=%s%s\n' \
+                "$(date '+%F %T')" "${sus:-?}" "${state:-?}" \
+                "${psave:-?}" "$result" "$dimstr" "$gap" | tee -a "$WATCH_LOG"
+            prev=$now
+
+            # Keep the log bounded (~256 KiB) without needing logrotate.
+            size=$(stat -c %s "$WATCH_LOG" 2>/dev/null || echo 0)
+            if [[ "$size" =~ ^[0-9]+$ ]] && ((size > 262144)); then
+                tail -n 2000 "$WATCH_LOG" >"$WATCH_LOG.tmp" &&
+                    mv -f -- "$WATCH_LOG.tmp" "$WATCH_LOG"
+            fi
+        fi
+
+        # Poll quickly while dimming so the panel comes back promptly.
+        if ((dim)); then sleep 3; else sleep "$INTERVAL"; fi
+    done
+}
+
 case "${1:-toggle}" in
-    on)     turn_on ;;
-    off)    turn_off ;;
-    toggle) if running_pid; then turn_off; else turn_on; fi ;;
+    on)
+        shift
+        turn_on "$@"
+        ;;
+    off) turn_off ;;
+    toggle) if is_on; then turn_off; else turn_on; fi ;;
     status) status ;;
-    -h|--help) usage ;;
-    *) usage >&2; exit 2 ;;
+    doctor) doctor ;;
+    log) show_log "${2:-}" ;;
+    _watch) watch_loop ;;
+    -h | --help) usage ;;
+    *)
+        usage >&2
+        exit 2
+        ;;
 esac

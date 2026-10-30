@@ -7,8 +7,9 @@ Type=simple
 Environment=KBD_REPEAT_CONF=%h/.config/kbd-repeat/rate
 ExecStart=%h/.local/bin/kbd-repeat
 Restart=on-failure
-RestartSec=5
+RestartSec=10
 # 78 = EX_CONFIG, don't restart-loop on a missing/malformed rate file.
+# Any other failure (no X yet, udev monitor died) is retried.
 RestartPreventExitStatus=78
 
 [Install]

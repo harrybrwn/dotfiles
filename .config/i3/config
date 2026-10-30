@@ -25,7 +25,7 @@ exec --no-startup-id xset r rate 300 80
 #
 # (See https://www.reddit.com/r/archcraft/comments/1ihp5ex/i3wm_screen_goes_dark_even_on_full_screen/)
 #exec --no-startup-id xset s off && xset -dpms
-exec --no-startup-id xset s 300 5 && xset -dpms
+#exec --no-startup-id xset s 300 5 && xset -dpms
 
 # Wallpaper
 exec --no-startup-id ~/.config/i3/scripts/startup

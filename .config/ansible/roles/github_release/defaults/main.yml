@@ -1,0 +1,42 @@
+---
+# GitHub repository in "owner/repo" form. Required.
+# Example: "sbdchd/squawk"
+github_release_repo: ""
+
+# Release tag to download, e.g. "v2.32.0". Leave as "latest" (the default) to
+# always track the newest published release. For "latest" the GitHub
+# `releases/latest/download/<asset>` redirect is used, so no API call, token,
+# or rate limit applies.
+github_release_tag: latest
+
+# Name of the release asset to download. Required.
+# When github_release_asset_glob is true this is a glob pattern instead.
+# Example: "squawk-linux-x64"
+github_release_asset: ""
+
+# When true, treat github_release_asset as a glob pattern and search the
+# release's assets for a single match. A GitHub API request is made to list the
+# release assets; the role fails if zero assets match, or if more than one
+# does. Set github_release_token to raise the API rate limit or to search
+# private repositories.
+github_release_asset_glob: false
+
+# Optional GitHub token used for the release API request when
+# github_release_asset_glob is true. Leave empty for unauthenticated requests.
+github_release_token: ""
+
+# Where to save the downloaded file. Defaults to the resolved asset name in the
+# system temp directory.
+github_release_dest: ""
+
+# Optional checksum, e.g. "sha256:<hex>". When set, the download is verified.
+github_release_checksum: ""
+
+# get_url options.
+github_release_force: false
+github_release_mode: "0644"
+github_release_owner: ""
+github_release_group: ""
+
+# Download as root. Set to false for user-local destinations.
+github_release_become: false

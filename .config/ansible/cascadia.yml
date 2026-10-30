@@ -17,8 +17,9 @@
     # - role: heroic
     #   heroic_version: 2.22.4
     - nvm
-    - role: vial # enable VIA for configuring my keyboard
+    - role: vial # configure permissions to allow VIA to configure qmk keyboards
       vars:
+        # Use `lsusb` to find IDs (displays <vendor>:<product> IDs)
         vial_keyboards:
           - name: RDR Rainy 75
             vendor: '320f'

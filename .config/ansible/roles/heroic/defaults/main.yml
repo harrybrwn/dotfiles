@@ -1,0 +1,20 @@
+---
+# Heroic Games Launcher release to install.
+# Releases: https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher/releases
+# Downloads: https://heroicgameslauncher.com/downloads
+heroic_version: "2.22.4"
+
+# GitHub repository that publishes the release assets.
+heroic_github_repo: Heroic-Games-Launcher/HeroicGamesLauncher
+
+# Debian package name as reported by dpkg (used for the installed check).
+heroic_package: heroic
+
+# Debian package architecture. Upstream names its .deb assets with dpkg's
+# architecture names, so translate the Ansible architecture fact.
+heroic_deb_arch: >-
+  {{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ansible_facts.architecture]
+     | default('amd64', true) }}
+
+# Where the downloaded .deb is staged before installation.
+heroic_deb_path: "/tmp/Heroic-{{ heroic_version }}-linux-{{ heroic_deb_arch }}.deb"

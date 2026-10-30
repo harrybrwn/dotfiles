@@ -1,0 +1,47 @@
+# Install Heroic Games Launcher (https://heroicgameslauncher.com) from the
+# upstream GitHub release .deb package (Debian/Ubuntu only). The package is
+# skipped when the pinned version is already installed.
+#
+# Example:
+#
+# roles:
+#   - role: heroic
+#     heroic_version: 2.22.4
+
+- name: Check Variables
+  ansible.builtin.debug:
+    msg: "Variable check: role parameter 'heroic_version' is required"
+  failed_when: heroic_version | default('') | length == 0
+
+- name: Get the installed Heroic version
+  ansible.builtin.command:
+    cmd: "dpkg-query -W -f='${Version}' {{ heroic_package }}"
+  register: heroic__installed
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Install Heroic
+  when: >-
+    heroic__installed.rc != 0
+    or heroic__installed.stdout | trim != heroic_version
+  block:
+    - name: Download Debian Package
+      ansible.builtin.include_role:
+        name: github_release
+      vars:
+        github_release_repo: "{{ heroic_github_repo }}"
+        github_release_tag: "v{{ heroic_version }}"
+        github_release_asset: "Heroic-{{ heroic_version }}-linux-{{ heroic_deb_arch }}.deb"
+        github_release_dest: "{{ heroic_deb_path }}"
+
+    - name: Install Debian Package
+      become: true
+      ansible.builtin.apt:
+        deb: "{{ heroic_deb_path }}"
+        state: present
+
+    - name: Remove Downloaded Package
+      ansible.builtin.file:
+        path: "{{ heroic_deb_path }}"
+        state: absent

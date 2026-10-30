@@ -1,0 +1,127 @@
+---
+# Download a file from a GitHub release.
+#
+# Example (pinned asset name):
+# roles:
+#   - role: github_release
+#     github_release_repo: sbdchd/squawk
+#     github_release_asset: squawk-linux-x64
+#     github_release_dest: "{{ ansible_facts.user_dir }}/.local/bin/squawk"
+#     github_release_mode: "0755"
+#     github_release_tag: v2.32.0   # omit to track the latest release
+#
+# Example (glob asset name):
+# roles:
+#   - role: github_release
+#     github_release_repo: sbdchd/squawk
+#     github_release_asset: "squawk-linux-*"
+#     github_release_asset_glob: true
+
+- name: Validate required variables
+  ansible.builtin.assert:
+    that:
+      - github_release_repo | length > 0
+      - github_release_asset | length > 0
+    fail_msg: "github_release_repo and github_release_asset must be set."
+
+- name: Resolve a specific release asset
+  when: not github_release_asset_glob | bool
+  block:
+    - name: Resolve the release download URL
+      ansible.builtin.set_fact:
+        github_release_asset_resolved: "{{ github_release_asset }}"
+        github_release_url: >-
+          https://github.com/{{ github_release_repo }}/releases/{{
+            'latest/download' if github_release_tag in ['', 'latest']
+            else 'download/' ~ github_release_tag
+          }}/{{ github_release_asset }}
+
+- name: Search the release assets for a glob match
+  when: github_release_asset_glob | bool
+  block:
+    - name: Set the GitHub API request headers
+      ansible.builtin.set_fact:
+        github_release_api_headers: >-
+          {{
+            {'Accept': 'application/vnd.github+json'}
+            | combine(
+                {'Authorization': 'Bearer ' ~ github_release_token}
+                if github_release_token | length > 0 else {}
+              )
+          }}
+
+    - name: Build the release metadata API URL
+      ansible.builtin.set_fact:
+        github_release_api_url: >-
+          https://api.github.com/repos/{{ github_release_repo }}/releases/{{
+            'latest' if github_release_tag in ['', 'latest']
+            else 'tags/' ~ github_release_tag
+          }}
+
+    - name: Fetch the release metadata
+      ansible.builtin.uri:
+        url: "{{ github_release_api_url }}"
+        headers: "{{ github_release_api_headers }}"
+        return_content: true
+      register: github_release_metadata
+      changed_when: false
+
+    - name: Find the release assets matching the glob pattern
+      ansible.builtin.set_fact:
+        github_release_matches: >-
+          {{ github_release_metadata.json.assets
+             | map(attribute='name')
+             | github_release_glob(github_release_asset)
+             | list }}
+
+    - name: Fail when no release asset matches the glob pattern
+      ansible.builtin.fail:
+        msg: >-
+          No asset in release '{{ github_release_tag }}' of
+          '{{ github_release_repo }}' matches the glob pattern
+          '{{ github_release_asset }}'. Available assets:
+          {{ github_release_metadata.json.assets
+             | map(attribute='name')
+             | list
+             | join(', ') }}
+      when: github_release_matches | length == 0
+
+    - name: Fail when multiple release assets match the glob pattern
+      ansible.builtin.fail:
+        msg: >-
+          The glob pattern '{{ github_release_asset }}' matches multiple assets
+          in release '{{ github_release_tag }}' of '{{ github_release_repo }}':
+          {{ github_release_matches | join(', ') }}. Use a more specific pattern.
+      when: github_release_matches | length > 1
+
+    - name: Select the matching release asset
+      ansible.builtin.set_fact:
+        github_release_asset_resolved: "{{ github_release_matches[0] }}"
+        github_release_url: >-
+          {{ (github_release_metadata.json.assets
+              | selectattr('name', 'equalto', github_release_matches[0])
+              | first).browser_download_url }}
+
+- name: Resolve the download destination
+  ansible.builtin.set_fact:
+    github_release_dest_resolved: >-
+      {{ github_release_dest if github_release_dest | length > 0
+         else '/tmp/' ~ github_release_asset_resolved }}
+
+- name: Download the release asset
+  become: "{{ github_release_become }}"
+  ansible.builtin.get_url:
+    url: "{{ github_release_url }}"
+    dest: "{{ github_release_dest_resolved }}"
+    mode: "{{ github_release_mode }}"
+    checksum: "{{ github_release_checksum | default(omit, true) }}"
+    owner: "{{ github_release_owner | default(omit, true) }}"
+    group: "{{ github_release_group | default(omit, true) }}"
+    force: "{{ github_release_force }}"
+
+- name: Report the downloaded release
+  ansible.builtin.debug:
+    msg: >-
+      Downloaded {{ github_release_asset_resolved }} from {{ github_release_repo }}
+      ({{ github_release_tag if github_release_tag not in ['', 'latest'] else 'latest' }})
+      to {{ github_release_dest_resolved }}

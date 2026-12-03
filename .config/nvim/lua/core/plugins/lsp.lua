@@ -170,4 +170,92 @@ function M.setup(opts)
   -- end
 end
 
+---@type table<string, string|false>
+local native_tsc_cache = {}
+
+--- Path of the `tsc` that serves `root`, if it is the native compiler
+--- (TypeScript >= 7: supports `--lsp`, ships no `tsserver.js`). Cached per root,
+--- because this spawns a process.
+---@param root string
+---@return string? bin
+local function find_native_tsc(root)
+  if native_tsc_cache[root] ~= nil then
+    return native_tsc_cache[root] or nil
+  end
+
+  local bins = { vim.fs.joinpath(root, "node_modules/.bin/tsc"), "tsc" }
+  for _, bin in ipairs(bins) do
+    if vim.fn.executable(bin) == 1 then
+      local out = vim.system({ bin, "--version" }, { text = true }):wait()
+      local version = vim.version.parse(out.stdout or "")
+      if out.code == 0 and version ~= nil and version.major >= 7 then
+        native_tsc_cache[root] = bin
+        return bin
+      end
+    end
+  end
+
+  native_tsc_cache[root] = false
+  return nil
+end
+
+--- Project root for a TypeScript buffer, or nil when the buffer belongs to a
+--- deno project (which neither `ts_ls` nor `tsc` should serve). Mirrors
+--- nvim-lspconfig's root_dir for both servers, so ours can be overridden freely.
+---@param bufnr integer
+---@return string?
+local function ts_project_root(bufnr)
+  local root_markers = { "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "bun.lock" }
+  root_markers = vim.fn.has("nvim-0.11.3") == 1 and { root_markers, { ".git" } }
+    or vim.list_extend(root_markers, { ".git" })
+
+  local deno_root = vim.fs.root(bufnr, { "deno.json", "deno.jsonc" })
+  local deno_lock_root = vim.fs.root(bufnr, { "deno.lock" })
+  local project_root = vim.fs.root(bufnr, root_markers)
+
+  if deno_lock_root and (not project_root or #deno_lock_root > #project_root) then
+    return nil
+  end
+  if deno_root and (not project_root or #deno_root >= #project_root) then
+    return nil
+  end
+
+  return project_root or vim.fn.getcwd()
+end
+
+--- `ts_ls` (typescript-language-server) wraps `tsserver`, so it only serves
+--- projects whose TypeScript still ships one.
+local function ts_ls_root_dir(bufnr, on_dir)
+  local root = ts_project_root(bufnr)
+  if root and not find_native_tsc(root) then
+    on_dir(root)
+  end
+end
+
+--- The native `tsc --lsp` server (TypeScript >= 7) serves everything else. Doing
+--- this check here (instead of relying on nvim-lspconfig's own root_dir) keeps it
+--- silent in projects without a native `tsc`.
+local function tsc_root_dir(bufnr, on_dir)
+  local root = ts_project_root(bufnr)
+  if root and find_native_tsc(root) then
+    on_dir(root)
+  end
+end
+
+--- nvim-lspconfig's `tsc` cmd reads a bin path that its own root_dir caches, so
+--- overriding root_dir above requires overriding cmd as well.
+local function tsc_cmd(dispatchers, config)
+  local bin = (config and config.root_dir and find_native_tsc(config.root_dir)) or "tsc"
+  return vim.lsp.rpc.start({ bin, "--lsp", "--stdio" }, dispatchers)
+end
+
+--- TypeScript 7 is the native compiler: it ships a `tsc` binary and no
+--- `tsserver.js`, so `ts_ls` falls back to its own bundled TypeScript and warns
+--- about it. Pick exactly one TypeScript server per workspace: the native `tsc`
+--- one where available, `ts_ls` everywhere else. Call before `vim.lsp.enable()`.
+function M.setup_typescript()
+  vim.lsp.config("ts_ls", { root_dir = ts_ls_root_dir })
+  vim.lsp.config("tsc", { root_dir = tsc_root_dir, cmd = tsc_cmd })
+end
+
 return M

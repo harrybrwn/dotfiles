@@ -1,5 +1,6 @@
 local function enable()
   -- vim.lsp.config("texlab", require("core.lspconfig.texlab"))
+  require("core.plugins.lsp").setup_typescript()
   vim.lsp.enable({
     -- real languages
     "gopls",
@@ -10,6 +11,7 @@ local function enable()
     "lua_ls",
     -- web
     "ts_ls",
+    "tsc", -- native TypeScript >= 7; see lua/core/plugins/lsp.lua
     "eslint",
     "astro",
     "html",

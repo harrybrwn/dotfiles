@@ -34,6 +34,22 @@ return {
       formatters_by_ft = {
         go = { "goimports" },
         python = { 'black', 'isort' },
+        markdown = {
+          "tinymark",
+          -- "mdformat",
+        },
+      },
+      formatters = {
+        tinymark = {
+          command = "tinymark",
+          -- no file args: tinymark reads stdin and writes to stdout.
+          -- $FILENAME is expanded by conform so path-based rules/globs apply.
+          args = { "-stdin-filename", "$FILENAME" },
+        },
+        mdformat = {
+          -- mdformat reads stdin with `-`; these args replace the defaults
+          args = { "--wrap", "80", "-" },
+        },
       },
       format_on_save = nil,
       format_after_save = { -- see :help conform.format

@@ -1,0 +1,50 @@
+---
+# Hides the IBus panel icon ("EN" / current input source) from the system tray,
+# e.g. polybar's module/tray. Polybar cannot filter individual tray clients, so
+# the applet has to be hidden at the source. Run with -e ibus_tray_revert=true
+# to put the icon back.
+
+- name: Check that the IBus panel GSettings schema is available
+  ansible.builtin.command:
+    cmd: gsettings list-keys org.freedesktop.ibus.panel
+  register: ibus_tray_schema
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+- name: Skip role when IBus is not installed
+  ansible.builtin.meta: end_role
+  when: ibus_tray_schema.rc != 0
+
+- name: Read current IBus systray icon visibility
+  ansible.builtin.command:
+    cmd: gsettings get org.freedesktop.ibus.panel show-icon-on-systray
+  register: ibus_tray_current
+  changed_when: false
+  check_mode: false
+
+- name: Set IBus systray icon visibility
+  ansible.builtin.command:
+    cmd: >-
+      gsettings set org.freedesktop.ibus.panel show-icon-on-systray
+      {{ ibus_tray_show_icon | bool | lower }}
+  when: (ibus_tray_current.stdout | trim | lower) != (ibus_tray_show_icon | bool | lower)
+  register: ibus_tray_set
+  changed_when: true
+
+- name: Check whether ibus-daemon is running
+  ansible.builtin.command:
+    cmd: pgrep -x ibus-daemon
+  register: ibus_tray_daemon
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+- name: Restart IBus so the panel picks up the new tray icon setting
+  ansible.builtin.command:
+    cmd: ibus-daemon {{ ibus_tray_restart_args }}
+  when:
+    - ibus_tray_daemon.rc == 0
+    - ibus_tray_restart | bool
+    - ibus_tray_set is changed
+  changed_when: true

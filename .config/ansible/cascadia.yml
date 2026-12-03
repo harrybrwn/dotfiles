@@ -43,6 +43,7 @@
           - name: /homelab/env/exa-api-key
             env: EXA_API_KEY
         aws_ssm_env_file: ~/.config/environment.d/09-ai-api-keys.conf
+    - role: ibus_tray # remove the "EN" tray icon (coming from ibus-ui-gtk3)
 
   tasks:
     - name: Packages

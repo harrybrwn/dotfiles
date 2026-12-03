@@ -1,0 +1,16 @@
+width = 80
+enable = [
+    "list-indent",
+    "heading-space",
+    "trailing-space",
+    "list-number",
+    "checkbox",
+    "blockquote-space",
+]
+ignore = [
+    # "docs/agents/**/*.md"
+]
+
+[rules.frontmatter-wrap]
+enable = true
+indent = 4

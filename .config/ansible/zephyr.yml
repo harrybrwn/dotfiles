@@ -18,6 +18,7 @@
       pi_coding_agent_npm_become: false
       pi_coding_agent_install_nodejs: false
     - openspec
+    - winbox
     - role: aws_ssm_env
       vars:
         aws_ssm_env_parameters:

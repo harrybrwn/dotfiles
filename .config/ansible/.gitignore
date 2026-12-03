@@ -5,3 +5,4 @@ collections/ansible_collections/
 galaxy_token
 vpn/
 *.txt
+*.ovpn

@@ -1,0 +1,5 @@
+---
+- name: Update the desktop entry database
+  ansible.builtin.command:
+    cmd: update-desktop-database {{ winbox_desktop_file | dirname }}
+  changed_when: true

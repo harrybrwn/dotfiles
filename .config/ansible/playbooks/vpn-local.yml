@@ -93,6 +93,23 @@
     vpn_openvpn_netmask: 255.255.255.0
 
     # Home LAN to route to VPN clients. Keep it different from the VPN pool.
+    #
+    # If the lan you're connecting from has the same cidr then we should add
+    # the following to the *.ovpn profile file in order to map a different cidr
+    # to the vpn's cidr.
+    #
+    # ```openvpn
+    # pull-filter ignore "route 10.0.0.0 "
+    # pull-filter ignore "dhcp-option DNS 10.0.0.1"
+    # route 10.42.0.0 255.255.255.0
+    # client-nat dnat 10.42.0.0 255.255.255.0 10.0.0.0
+    # ```
+    #
+    # The block above will map 10.42.0.0/24 to the vpn network.
+    # See pi session '01a18dc8-e384-7750-9afd-788fb80cdcad' for other options.
+    #
+    # TODO: Add an option to the playbook or role that will duplicate the
+    # profiles and add a mapping that fixes cidr collisions.
     vpn_lan_cidr: 10.0.0.0/24
 
     # true: send all client traffic through the VPN (internet + home LAN).

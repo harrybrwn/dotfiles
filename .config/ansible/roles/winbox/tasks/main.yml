@@ -1,0 +1,157 @@
+---
+# Install or update MikroTik WinBox for Linux.
+#
+# The upstream Linux zip (https://mikrotik.com/download/winbox) is unpacked into
+# a user-local directory and wired up with a launcher on PATH, an icon and a
+# desktop entry, so WinBox shows up in the application menu.
+#
+# Example:
+#
+# roles:
+#   - winbox
+#
+#   - role: winbox
+#     winbox_version: '4.5'   # pin instead of tracking the current release
+
+- name: Fetch the WinBox download page
+  ansible.builtin.uri:
+    url: '{{ winbox_download_page }}'
+    return_content: true
+  register: winbox__page
+  changed_when: false
+  when: winbox_version in ['', 'latest']
+
+- name: Discover the current WinBox version
+  ansible.builtin.set_fact:
+    winbox__version: >-
+      {{ winbox__page.content
+         | regex_findall('routeros/winbox/([0-9][^/"]*)/WinBox_Linux\.zip')
+         | first | default('') }}
+  when: winbox_version in ['', 'latest']
+
+- name: Use the requested WinBox version
+  ansible.builtin.set_fact:
+    winbox__version: '{{ winbox_version }}'
+  when: winbox_version not in ['', 'latest']
+
+- name: Assert that a WinBox version was resolved
+  ansible.builtin.assert:
+    that:
+      - winbox__version | length > 0
+    fail_msg: >-
+      Could not find a WinBox version on {{ winbox_download_page }}. Pin one
+      with 'winbox_version', e.g. '4.5'.
+    quiet: true
+
+- name: Resolve the WinBox paths
+  ansible.builtin.set_fact:
+    winbox__release_url: '{{ winbox_base_url }}/{{ winbox__version }}'
+    winbox__archive_path: '{{ winbox_cache_dir }}/WinBox_Linux.zip'
+    winbox__stamp_path: '{{ winbox_install_dir }}/.archive.sha256'
+
+- name: Create the WinBox directories
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: directory
+    mode: '0755'
+  loop:
+    - '{{ winbox_install_dir }}'
+    - '{{ winbox_cache_dir }}'
+
+- name: Ensure the user XDG directories exist
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: directory
+  loop:
+    - '{{ winbox_launcher | dirname }}'
+    - '{{ winbox_icon | dirname }}'
+    - '{{ winbox_desktop_file | dirname }}'
+
+- name: Download the WinBox archive
+  ansible.builtin.get_url:
+    url: '{{ winbox__release_url }}/WinBox_Linux.zip'
+    dest: '{{ winbox__archive_path }}'
+    checksum: 'sha256:{{ winbox__release_url }}/WinBox_Linux.zip.sha256'
+    mode: '0644'
+    force: "{{ winbox_force | bool }}"
+
+- name: Hash the downloaded archive
+  ansible.builtin.stat:
+    path: '{{ winbox__archive_path }}'
+    get_checksum: true
+    checksum_algorithm: sha256
+  register: winbox__archive
+
+- name: Look for an installed WinBox binary
+  ansible.builtin.stat:
+    path: '{{ winbox_install_dir }}/WinBox'
+  register: winbox__binary
+
+- name: Read the installed archive checksum
+  ansible.builtin.slurp:
+    src: '{{ winbox__stamp_path }}'
+  register: winbox__stamp
+  failed_when: false
+
+- name: Decide whether WinBox needs installing
+  ansible.builtin.set_fact:
+    winbox__install: >-
+      {{ winbox_force | bool
+         or not winbox__binary.stat.exists
+         or winbox__stamp.content is not defined
+         or (winbox__stamp.content | b64decode | trim)
+            != winbox__archive.stat.checksum }}
+
+- name: Install WinBox
+  when: winbox__install | bool
+  block:
+    - name: Extract the WinBox archive
+      ansible.builtin.unarchive:
+        src: '{{ winbox__archive_path }}'
+        dest: '{{ winbox_install_dir }}'
+        remote_src: true
+
+    - name: Make the WinBox binary executable
+      ansible.builtin.file:
+        path: '{{ winbox_install_dir }}/WinBox'
+        mode: '0755'
+
+    - name: Set the WinBox icon permissions
+      ansible.builtin.file:
+        path: '{{ winbox_install_dir }}/assets/img/winbox.png'
+        mode: '0644'
+
+    - name: Record the installed archive checksum
+      ansible.builtin.copy:
+        content: "{{ winbox__archive.stat.checksum }}\n"
+        dest: '{{ winbox__stamp_path }}'
+        mode: '0644'
+
+- name: Link WinBox onto PATH
+  ansible.builtin.file:
+    src: '{{ winbox_install_dir }}/WinBox'
+    dest: '{{ winbox_launcher }}'
+    state: link
+    force: true
+
+- name: Link the WinBox icon
+  ansible.builtin.file:
+    src: '{{ winbox_install_dir }}/assets/img/winbox.png'
+    dest: '{{ winbox_icon }}'
+    state: link
+    force: true
+
+- name: Install the WinBox desktop entry
+  ansible.builtin.template:
+    src: WinBox.desktop.j2
+    dest: '{{ winbox_desktop_file }}'
+    mode: '0644'
+    validate: desktop-file-validate %s
+  notify: Update the desktop entry database
+
+- name: Report the installed WinBox
+  ansible.builtin.debug:
+    msg: >-
+      WinBox {{ winbox__version }}
+      {{ 'installed' if winbox__install | bool else 'already up to date' }}
+      in {{ winbox_install_dir }} (launcher: {{ winbox_launcher }})

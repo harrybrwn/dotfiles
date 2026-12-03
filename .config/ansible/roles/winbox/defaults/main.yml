@@ -1,0 +1,22 @@
+---
+# WinBox release to install. The default, "latest", discovers the current
+# version from the MikroTik download page on every run; pin a version such as
+# "4.5" for a reproducible install.
+winbox_version: latest
+
+# Where the version is discovered from and where the release assets live.
+winbox_download_page: https://mikrotik.com/download/winbox
+winbox_base_url: https://download.mikrotik.com/routeros/winbox
+
+# User-local installation layout.
+winbox_install_dir: "{{ ansible_facts.user_dir }}/.local/share/winbox"
+winbox_launcher: "{{ ansible_facts.user_dir }}/.local/bin/winbox"
+winbox_icon: "{{ ansible_facts.user_dir }}/.local/share/icons/WinBox.png"
+winbox_desktop_file: "{{ ansible_facts.user_dir }}/.local/share/applications/WinBox.desktop"
+
+# The release archive is cached here. It is only downloaded again when the
+# upstream checksum changes (or when winbox_force is true).
+winbox_cache_dir: "{{ ansible_facts.user_dir }}/.cache/winbox"
+
+# Re-download and re-extract even when the cached archive is still current.
+winbox_force: false

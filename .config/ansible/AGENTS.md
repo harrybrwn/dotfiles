@@ -10,4 +10,5 @@
 # Development Rules
 
 - Don't run any playbooks for testing unless explicitly told to.
-- Never read files that could have a password or secret keys.
+- **Never** read files that could have a password or secret keys.
+- **Never** read or grep `*.ovpn` files.

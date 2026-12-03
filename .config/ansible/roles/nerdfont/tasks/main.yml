@@ -3,8 +3,8 @@
 # Example:
 # roles:
 #   - role: nerdfont
-#     font: JetBrainsMono
-#     version: 3.4.0
+#     nerdfont_font: JetBrainsMono
+#     nerdfont_version: 3.4.0
 
 - name: Set Default Version
   ansible.builtin.set_fact:

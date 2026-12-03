@@ -7,8 +7,8 @@
     - backup
     - paru
     - role: nerdfont
-      font: RobotoMono
-      version: 3.4.0
+      nerdfont_font: RobotoMono
+      nerdfont_version: 3.4.0
 
   tasks:
     - name: Packages
@@ -75,6 +75,7 @@
       become: false
       ansible.builtin.command:
         cmd: xdg-mime default org.pwmt.zathura.desktop application/pdf
+      changed_when: false
 
     # TODO install from AUR: python-pywal brave-bin bash-complete-alias
 

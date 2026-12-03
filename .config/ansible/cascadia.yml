@@ -17,6 +17,7 @@
     # - role: heroic
     #   heroic_version: 2.22.4
     - nvm
+    - goreleaser
     - role: vial # configure permissions to allow VIA to configure qmk keyboards
       vars:
         # Use `lsusb` to find IDs (displays <vendor>:<product> IDs)

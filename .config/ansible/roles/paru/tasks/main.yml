@@ -1,5 +1,5 @@
 - name: Check if paru is installed
-  stat:
+  ansible.builtin.stat:
     path: "/sbin/paru"
   register: "paru_check"
 

@@ -1,0 +1,22 @@
+---
+galaxy_info:
+  author: local
+  description: Install GoReleaser from the upstream release tarball
+  license: MIT
+  min_ansible_version: '2.14'
+  platforms:
+    - name: Debian
+      versions:
+        - all
+    - name: ArchLinux
+      versions:
+        - all
+    - name: MacOSX
+      versions:
+        - all
+  galaxy_tags:
+    - golang
+    - goreleaser
+    - release
+
+dependencies: []

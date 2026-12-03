@@ -1,11 +1,7 @@
 ---
-# When true the role re-enables the IBus panel icon (the "EN" applet) in the
-# system tray instead of hiding it. This is the revert switch.
-ibus_tray_revert: false
-
 # Desired value of org.freedesktop.ibus.panel show-icon-on-systray.
 # Derived from ibus_tray_revert; override directly to bypass the revert switch.
-ibus_tray_show_icon: "{{ not (ibus_tray_revert | bool) }}"
+ibus_tray_show_icon: false
 
 # Restart ibus-daemon after a change so the already running panel picks up the
 # new value (the panel only reads this setting at startup).

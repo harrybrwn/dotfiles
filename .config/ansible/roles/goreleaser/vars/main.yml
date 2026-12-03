@@ -1,0 +1,19 @@
+---
+# Mapping from Ansible's architecture fact to the naming used in the GoReleaser
+# release assets (e.g. goreleaser_Linux_x86_64.tar.gz).
+goreleaser_arch_map:
+  x86_64: x86_64
+  amd64: x86_64
+  aarch64: arm64
+  arm64: arm64
+  armv7l: armv7
+  i386: i386
+  i686: i386
+  loongarch64: loong64
+  ppc64le: ppc64
+  riscv64: riscv64
+
+# macOS ships a single universal binary.
+goreleaser_asset_arch: >-
+  {{ 'all' if goreleaser_asset_os == 'Darwin'
+     else goreleaser_arch_map.get(ansible_architecture, '') }}

@@ -1,0 +1,31 @@
+---
+# GoReleaser release to install. Pin a tag (with or without the leading "v")
+# for reproducible installs; set it to "latest" to resolve the newest upstream
+# release on every run.
+goreleaser_version: "2.20.3"
+
+# GitHub repository that publishes the releases.
+goreleaser_repo: goreleaser/goreleaser
+
+# Release asset platform. GoReleaser publishes Linux_*, Darwin_* and Windows_*
+# archives (Windows is a .zip and not handled by this role). macOS builds are
+# published as a single universal Darwin_all archive.
+goreleaser_asset_os: "{{ 'Darwin' if ansible_system == 'Darwin' else 'Linux' }}"
+
+# Where to place the goreleaser binary.
+goreleaser_install_dir: "{{ ansible_facts.user_dir }}/.local/bin"
+
+# Release archives are cached per version here, so switching versions back and
+# forth does not re-download them.
+goreleaser_cache_dir: "{{ ansible_facts.user_dir }}/.cache/goreleaser"
+
+# Re-download and reinstall even when the requested version is already in place.
+goreleaser_force: false
+
+# Install with privilege escalation. Only needed when goreleaser_install_dir is
+# not writable by the connecting user (e.g. /usr/local/bin).
+goreleaser_become: false
+
+# Owner and group for the installed binary. Empty means "leave unchanged".
+goreleaser_owner: ""
+goreleaser_group: ""

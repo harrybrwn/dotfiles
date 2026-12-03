@@ -14,6 +14,7 @@
       nerdfont_font: JetBrainsMono
       nerdfont_version: 3.4.0
     - nvm
+    - goreleaser
     - role: pi_coding_agent
       pi_coding_agent_npm_become: false
       pi_coding_agent_install_nodejs: false

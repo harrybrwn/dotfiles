@@ -1,8 +1,6 @@
 ---
 # Hides the IBus panel icon ("EN" / current input source) from the system tray,
-# e.g. polybar's module/tray. Polybar cannot filter individual tray clients, so
-# the applet has to be hidden at the source. Run with -e ibus_tray_revert=true
-# to put the icon back.
+# e.g. polybar's module/tray.
 
 - name: Check that the IBus panel GSettings schema is available
   ansible.builtin.command:

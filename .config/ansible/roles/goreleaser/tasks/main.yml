@@ -1,0 +1,154 @@
+---
+# Install GoReleaser (https://goreleaser.com) from the upstream GitHub release
+# tarball. The archive is verified against the checksums.txt published with the
+# same release before the binary is installed.
+#
+# Example:
+#
+# roles:
+#   - goreleaser
+#
+#   - role: goreleaser
+#     goreleaser_version: '2.20.3'
+#
+#   - role: goreleaser
+#     goreleaser_install_dir: /usr/local/bin
+#     goreleaser_become: true
+
+- name: Discover the latest GoReleaser release
+  ansible.builtin.uri:
+    url: 'https://github.com/{{ goreleaser_repo }}/releases/latest'
+    method: HEAD
+    follow_redirects: safe
+  register: goreleaser__latest
+  changed_when: false
+  check_mode: false
+  when: goreleaser_version in ['', 'latest']
+
+- name: Resolve the GoReleaser release tag
+  ansible.builtin.set_fact:
+    goreleaser__tag: >-
+      {{ (goreleaser__latest.url | default('')
+          | regex_findall('/tag/(v[0-9][^/]*)$') | first | default(''))
+         if goreleaser_version in ['', 'latest']
+         else goreleaser_version }}
+
+- name: Normalize the GoReleaser version
+  ansible.builtin.set_fact:
+    goreleaser__version: '{{ goreleaser__tag | regex_replace("^v", "") }}'
+
+- name: Assert that a release version was resolved
+  ansible.builtin.assert:
+    that:
+      - goreleaser__version | length > 0
+    fail_msg: >-
+      Could not resolve a GoReleaser release version. Pin one with
+      'goreleaser_version', e.g. '2.20.3'.
+    quiet: true
+
+- name: Assert that the release asset architecture is supported
+  ansible.builtin.assert:
+    that:
+      - goreleaser_asset_arch | length > 0
+    fail_msg: >-
+      No GoReleaser release asset is published for architecture
+      '{{ ansible_architecture }}'. Set 'goreleaser_asset_os' and
+      'goreleaser_asset_arch' explicitly, or extend goreleaser_arch_map in
+      roles/goreleaser/vars/main.yml.
+    quiet: true
+
+- name: Resolve the GoReleaser release paths
+  ansible.builtin.set_fact:
+    goreleaser__release_url: >-
+      https://github.com/{{ goreleaser_repo }}/releases/download/v{{ goreleaser__version }}
+    goreleaser__asset: >-
+      goreleaser_{{ goreleaser_asset_os }}_{{ goreleaser_asset_arch }}.tar.gz
+
+- name: Resolve the GoReleaser cache paths
+  ansible.builtin.set_fact:
+    goreleaser__cache_dir: '{{ goreleaser_cache_dir }}/{{ goreleaser__version }}'
+    goreleaser__archive: >-
+      {{ goreleaser_cache_dir }}/{{ goreleaser__version }}/{{ goreleaser__asset }}
+    goreleaser__extract_dir: '{{ goreleaser_cache_dir }}/{{ goreleaser__version }}/extract'
+
+- name: Look for an installed GoReleaser binary
+  ansible.builtin.stat:
+    path: '{{ goreleaser_install_dir }}/goreleaser'
+  register: goreleaser__binary
+
+- name: Read the installed GoReleaser version
+  ansible.builtin.command:
+    argv:
+      - '{{ goreleaser_install_dir }}/goreleaser'
+      - --version
+  register: goreleaser__installed
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: goreleaser__binary.stat.exists
+
+- name: Decide whether GoReleaser needs installing
+  ansible.builtin.set_fact:
+    goreleaser__install: >-
+      {{ goreleaser_force | bool
+         or not goreleaser__binary.stat.exists
+         or goreleaser__version not in (goreleaser__installed.stdout | default('')) }}
+
+- name: Install GoReleaser
+  when: goreleaser__install | bool
+  block:
+    - name: Create the GoReleaser directories
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: directory
+        mode: '0755'
+      loop:
+        - '{{ goreleaser_install_dir }}'
+        - '{{ goreleaser__cache_dir }}'
+        - '{{ goreleaser__extract_dir }}'
+
+    - name: Download the GoReleaser release archive
+      ansible.builtin.get_url:
+        url: '{{ goreleaser__release_url }}/{{ goreleaser__asset }}'
+        dest: '{{ goreleaser__archive }}'
+        checksum: 'sha256:{{ goreleaser__release_url }}/checksums.txt'
+        mode: '0644'
+
+    - name: Extract the GoReleaser release archive
+      ansible.builtin.unarchive:
+        src: '{{ goreleaser__archive }}'
+        dest: '{{ goreleaser__extract_dir }}'
+        remote_src: true
+        creates: '{{ goreleaser__extract_dir }}/goreleaser'
+
+    - name: Install the GoReleaser binary
+      become: '{{ goreleaser_become | bool }}'
+      ansible.builtin.copy:
+        src: '{{ goreleaser__extract_dir }}/goreleaser'
+        dest: '{{ goreleaser_install_dir }}/goreleaser'
+        remote_src: true
+        mode: '0755'
+        owner: '{{ goreleaser_owner | default(omit, true) }}'
+        group: '{{ goreleaser_group | default(omit, true) }}'
+
+- name: Verify the GoReleaser installation
+  ansible.builtin.command:
+    argv:
+      - '{{ goreleaser_install_dir }}/goreleaser'
+      - --version
+  register: goreleaser__verify
+  changed_when: false
+  check_mode: false
+  when: not ansible_check_mode | bool
+
+- name: Report the installed GoReleaser
+  ansible.builtin.debug:
+    msg: >-
+      GoReleaser {{ goreleaser__version }}
+      {{
+        'would be installed (check mode)' if ansible_check_mode | bool and goreleaser__install | bool
+        else 'already up to date' if not goreleaser__install | bool
+        else 'installed'
+      }}
+      at {{ goreleaser_install_dir }}/goreleaser
+      ({{ goreleaser__verify.stdout_lines | default([]) | first | default('') }})

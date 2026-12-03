@@ -1,0 +1,22 @@
+---
+# npm package containing the OpenSpec CLI.
+openspec_package: "@fission-ai/openspec"
+
+# Set to a semver version to pin the installation. Leave empty for latest.
+openspec_version: ""
+
+# Install Node.js and npm with the host package manager before installing
+# openspec. Set this to false when Node.js/npm are managed by nvm or another
+# tool.
+openspec_install_nodejs: false
+openspec_nodejs_packages:
+  - nodejs
+  - npm
+
+# Override this when npm is not available through the default PATH (for example,
+# when using a Node.js installation managed by nvm).
+openspec_npm_executable: npm
+
+# Global npm installs usually target a system prefix. Set false for a user-local
+# npm installation such as one provided by nvm.
+openspec_npm_become: false

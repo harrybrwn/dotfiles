@@ -1,0 +1,24 @@
+---
+- name: Install Node.js and npm
+  become: true
+  ansible.builtin.package:
+    name: "{{ openspec_nodejs_packages }}"
+    state: present
+  when: openspec_install_nodejs
+
+- name: Check that npm is available
+  ansible.builtin.command:
+    argv:
+      - "{{ openspec_npm_executable }}"
+      - --version
+  register: openspec_npm_version
+  changed_when: false
+
+- name: Install OpenSpec with npm
+  community.general.npm:
+    name: "{{ openspec_package }}"
+    version: "{{ openspec_version | default(omit, true) }}"
+    global: true
+    state: present
+    executable: "{{ openspec_npm_executable }}"
+  become: "{{ openspec_npm_become }}"

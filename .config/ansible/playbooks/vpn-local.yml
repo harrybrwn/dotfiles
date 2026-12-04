@@ -1,6 +1,8 @@
 ---
 # Deploy an OpenVPN server on the local/home LAN.
 #
+# $ ansible-playbook -e vpn_remote_host=<public-ip> -i inventory/homelab.yml ./playbooks/vpn-local.yml -K
+#
 # This playbook does not provision any hosts. Add the VPN server to the
 # `vpn_local` inventory group first, replacing 10.0.0.10 with the server's
 # actual LAN IP:
@@ -145,6 +147,8 @@
     # amazon.aws refuses a profile name combined with env access keys, so set
     # this only when you also unset AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY.
     vpn_s3_profile: ""
+    # Add OpenVPN's official apt repo to install the latest version.
+    openvpn_server_use_official_repo: true
 
   pre_tasks:
     - name: Require a public address for the client profiles

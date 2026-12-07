@@ -1,0 +1,23 @@
+---
+galaxy_info:
+  author: local
+  description: Install Google Antigravity into /opt with a system-wide desktop entry
+  license: MIT
+  min_ansible_version: '2.14'
+  platforms:
+    - name: Debian
+      versions:
+        - all
+    - name: ArchLinux
+      versions:
+        - all
+    - name: Fedora
+      versions:
+        - all
+  galaxy_tags:
+    - antigravity
+    - google
+    - editor
+    - ide
+
+dependencies: []

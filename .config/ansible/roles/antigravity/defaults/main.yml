@@ -1,0 +1,51 @@
+---
+# Google Antigravity release to install.
+#
+# Upstream publishes the tarball under a (version, build) path:
+#   https://storage.googleapis.com/antigravity-public/antigravity-hub/<version>/<platform>/Antigravity.tar.gz
+antigravity_version: 2.38.0-4725664708952064
+
+# Download platform. The upstream bucket names its Linux builds "linux-x64" and
+# "linux-arm64", so translate the Ansible architecture fact.
+antigravity_platform: >-
+  {{ {'x86_64': 'linux-x64', 'aarch64': 'linux-arm64'}.get(
+       ansible_facts.architecture,
+       'linux-' ~ ansible_facts.architecture
+     ) }}
+
+# Override to install from a mirror or a pinned archive.
+antigravity_url: >-
+  https://storage.googleapis.com/antigravity-public/antigravity-hub/{{
+    antigravity_version }}/{{ antigravity_platform }}/Antigravity.tar.gz
+
+# Checksum of the archive, verified by get_url. Set to "" to skip verification
+# (required when pointing at a version you have not hashed yourself).
+antigravity_checksum: >-
+  sha256:7e4ab69b1e5074faf438ec66916bc5a1ece3405447fe1d3815b20ebdee4fe07b
+
+# Top-level directory inside the tarball; the archive unpacks to this one dir.
+antigravity_archive_root: Antigravity-x64
+
+# System-wide installation location.
+antigravity_dest: /opt
+antigravity_install_dir: '{{ antigravity_dest }}/{{ antigravity_archive_root }}'
+
+# Launcher on PATH, icon and desktop entry, all system-wide.
+antigravity_launcher: /usr/local/bin/antigravity
+antigravity_icon: /usr/share/icons/hicolor/512x512/apps/antigravity.png
+antigravity_desktop_file: /usr/share/applications/Antigravity.desktop
+
+# Where the tarball is cached while installing (one file per version).
+antigravity_download_dir: /var/cache/antigravity
+antigravity_archive: '{{ antigravity_download_dir }}/Antigravity-{{ antigravity_version }}.tar.gz'
+antigravity_keep_archive: false
+
+# Value written next to the installed binary; a mismatch triggers a reinstall.
+antigravity_install_stamp: '{{ antigravity_version }} {{ antigravity_checksum }}'
+
+# Electron's setuid chrome-sandbox, needed when unprivileged user namespaces are
+# restricted (Ubuntu 24.04+). Disable to let Chromium use the namespace sandbox.
+antigravity_setuid_sandbox: true
+
+# Re-download and reinstall even when the installed stamp is current.
+antigravity_force: false

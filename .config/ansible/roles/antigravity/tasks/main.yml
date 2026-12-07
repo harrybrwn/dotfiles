@@ -1,0 +1,208 @@
+---
+# Install Google Antigravity from the upstream Linux tarball into `/opt` and
+# wire it up system-wide: launcher on PATH, icon, and a desktop entry in
+# /usr/share/applications.
+#
+# The role is idempotent. A stamp file records the installed version and
+# checksum, and the archive is only downloaded and unpacked again when that
+# stamp no longer matches the requested release.
+#
+# Example:
+#
+#   roles:
+#     - antigravity
+#
+#     - role: antigravity
+#       antigravity_version: 2.38.0-4725664708952064
+#       antigravity_checksum: sha256:7e4ab69b1e5074faf438ec66916bc5a1ece3405447fe1d3815b20ebdee4fe07b
+#
+# The role escalates on its own (it installs under /opt and /usr).
+
+- name: Check the Antigravity target platform
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.system == 'Linux'
+      - antigravity_install_dir is abs
+      - antigravity_launcher is abs
+    fail_msg: >-
+      The Antigravity role is Linux-only; this host is
+      {{ ansible_facts.system }} on {{ ansible_facts.architecture }}.
+    quiet: true
+
+- name: Install Antigravity
+  become: true
+  block:
+    - name: Check for the installed Antigravity binary
+      ansible.builtin.stat:
+        path: '{{ antigravity_install_dir }}/antigravity'
+      register: antigravity__binary
+
+    - name: Read the installed Antigravity stamp
+      ansible.builtin.slurp:
+        src: '{{ antigravity_install_dir }}/.antigravity-stamp'
+      register: antigravity__stamp
+      failed_when: false
+
+    - name: Decide whether Antigravity needs installing
+      ansible.builtin.set_fact:
+        antigravity__install: >-
+          {{ antigravity_force | bool
+             or not antigravity__binary.stat.exists
+             or antigravity__stamp.content is not defined
+             or (antigravity__stamp.content | b64decode | trim)
+                != antigravity_install_stamp }}
+
+    - name: Install the Antigravity archive
+      when: antigravity__install | bool
+      block:
+        - name: Ensure the download directory exists
+          ansible.builtin.file:
+            path: '{{ antigravity_download_dir }}'
+            state: directory
+            mode: '0755'
+
+        - name: Download the Antigravity archive
+          ansible.builtin.get_url:
+            url: '{{ antigravity_url }}'
+            dest: '{{ antigravity_archive }}'
+            checksum: '{{ antigravity_checksum | default(omit, true) }}'
+            mode: '0644'
+            force: '{{ antigravity_force | bool }}'
+            timeout: 600
+
+        # The remaining steps depend on paths that only exist once the archive
+        # has really been downloaded, so they are skipped under --check.
+        - name: Unpack the Antigravity archive
+          when: not ansible_check_mode
+          block:
+            # Staged next to the target so the move into place stays on one
+            # filesystem; the tempfile module cannot choose its parent dir.
+            - name: Create a staging directory in {{ antigravity_dest }}
+              ansible.builtin.command: # noqa: command-instead-of-module
+                cmd: mktemp -d -p {{ antigravity_dest }} antigravity.XXXXXX
+              register: antigravity__staging
+              changed_when: false
+
+            - name: Resolve the staging directory
+              ansible.builtin.set_fact:
+                antigravity__staging_dir: '{{ antigravity__staging.stdout | trim }}'
+
+            - name: Extract the Antigravity archive
+              ansible.builtin.unarchive:
+                src: '{{ antigravity_archive }}'
+                dest: '{{ antigravity__staging_dir }}'
+                remote_src: true
+
+            - name: Check the extracted Antigravity tree
+              ansible.builtin.stat:
+                path: '{{ antigravity__staging_dir }}/{{ antigravity_archive_root }}/antigravity'
+              register: antigravity__extracted
+
+            - name: Assert that the archive looks like Antigravity
+              ansible.builtin.assert:
+                that:
+                  - antigravity__extracted.stat.exists
+                fail_msg: >-
+                  {{ antigravity_archive }} does not contain
+                  {{ antigravity_archive_root }}/antigravity; set
+                  'antigravity_archive_root' if upstream changed the layout.
+                quiet: true
+
+            - name: Remove the previous Antigravity installation
+              ansible.builtin.file:
+                path: '{{ antigravity_install_dir }}'
+                state: absent
+
+            - name: Move the extracted tree into place
+              ansible.builtin.command:
+                cmd: >-
+                  mv {{ antigravity__staging_dir }}/{{ antigravity_archive_root }}
+                  {{ antigravity_install_dir }}
+              changed_when: true
+
+            - name: Record the installed Antigravity stamp
+              ansible.builtin.copy:
+                content: "{{ antigravity_install_stamp }}\n"
+                dest: '{{ antigravity_install_dir }}/.antigravity-stamp'
+                owner: root
+                group: root
+                mode: '0644'
+
+            - name: Remove the downloaded Antigravity archive
+              when: not antigravity_keep_archive | bool
+              ansible.builtin.file:
+                path: '{{ antigravity_archive }}'
+                state: absent
+          always:
+            - name: Remove the Antigravity staging directory
+              when: antigravity__staging_dir is defined
+              ansible.builtin.file:
+                path: '{{ antigravity__staging_dir }}'
+                state: absent
+
+    - name: Check for the Chromium sandbox helper
+      ansible.builtin.stat:
+        path: '{{ antigravity_install_dir }}/chrome-sandbox'
+      register: antigravity__sandbox_file
+
+    - name: Enable the Chromium sandbox (setuid root)
+      when:
+        - antigravity_setuid_sandbox | bool
+        - antigravity__sandbox_file.stat.exists
+      ansible.builtin.file:
+        path: '{{ antigravity_install_dir }}/chrome-sandbox'
+        owner: root
+        group: root
+        mode: '4755'
+
+    - name: Link Antigravity onto PATH
+      ansible.builtin.file:
+        src: '{{ antigravity_install_dir }}/antigravity'
+        dest: '{{ antigravity_launcher }}'
+        state: link
+        force: true
+
+    - name: Ensure the icon directory exists
+      ansible.builtin.file:
+        path: '{{ antigravity_icon | dirname }}'
+        state: directory
+        mode: '0755'
+
+    - name: Check for the installed icon
+      ansible.builtin.stat:
+        path: '{{ antigravity_icon }}'
+      register: antigravity__icon
+
+    # Antigravity ships no icon file next to the binary; the 512x512 logo lives
+    # inside resources/app.asar and is pulled out of the archive index.
+    - name: Extract the Antigravity icon from the app archive
+      when: antigravity__install | bool or not antigravity__icon.stat.exists
+      ansible.builtin.command:
+        cmd: >-
+          python3 {{ role_path }}/files/asar-extract.py
+          {{ antigravity_install_dir }}/resources/app.asar
+          /icon.png {{ antigravity_icon }}
+      changed_when: true
+      notify: Refresh the icon cache
+
+    - name: Ensure desktop-file-utils is installed
+      ansible.builtin.package:
+        name: desktop-file-utils
+        state: present
+
+    - name: Install the Antigravity desktop entry
+      ansible.builtin.template:
+        src: Antigravity.desktop.j2
+        dest: '{{ antigravity_desktop_file }}'
+        owner: root
+        group: root
+        mode: '0644'
+        validate: desktop-file-validate %s
+      notify: Update the desktop entry database
+
+    - name: Report the installed Antigravity
+      ansible.builtin.debug:
+        msg: >-
+          Antigravity {{ antigravity_version }}
+          {{ 'installed' if antigravity__install | bool else 'already up to date' }}
+          in {{ antigravity_install_dir }}

@@ -13,6 +13,7 @@
     - role: nerdfont
       nerdfont_font: JetBrainsMono
       nerdfont_version: 3.4.0
+    - antigravity
     - nvm
     - goreleaser
     - role: pi_coding_agent
@@ -31,6 +32,8 @@
             env: MOONSHOT_API_KEY
           - name: /homelab/env/typesafeai-api-key
             env: TYPESAFE_API_KEY
+          - name: /homelab/env/nvidia-api-key
+            env: NVIDIA_API_KEY
         aws_ssm_env_file: ~/.config/environment.d/05-ai-api-keys.conf
 
   tasks:

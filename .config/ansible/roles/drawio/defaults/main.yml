@@ -1,0 +1,28 @@
+---
+# draw.io Desktop release to install.
+# Releases: https://github.com/jgraph/drawio-desktop/releases
+#
+# The default, "latest", resolves the newest GitHub release on every run; pin a
+# version such as "32.8.0" for a reproducible install.
+drawio_version: latest
+
+# GitHub repository that publishes the release assets.
+drawio_github_repo: jgraph/drawio-desktop
+
+# Debian package name as reported by dpkg (used for the installed check).
+# Note: upstream ships the package as "draw.io" (with a dot).
+drawio_package: draw.io
+
+# Debian package architecture. Upstream names its .deb assets with dpkg's
+# architecture names, so translate the Ansible architecture fact.
+drawio_deb_arch: >-
+  {{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ansible_facts.architecture]
+     | default('amd64', true) }}
+
+# Where the downloaded .deb is staged before installation. Empty means a
+# versioned path under /tmp, resolved once the release version is known.
+drawio_deb_path: ""
+
+# Optional GitHub token used when resolving the latest release. Leave empty for
+# unauthenticated requests.
+drawio_github_token: ""

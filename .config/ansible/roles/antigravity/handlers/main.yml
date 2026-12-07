@@ -1,0 +1,13 @@
+---
+- name: Update the desktop entry database
+  become: true
+  ansible.builtin.command:
+    cmd: update-desktop-database {{ antigravity_desktop_file | dirname }}
+  changed_when: true
+
+- name: Refresh the icon cache
+  become: true
+  ansible.builtin.command:
+    cmd: gtk-update-icon-cache -f -t /usr/share/icons/hicolor
+  changed_when: true
+  failed_when: false

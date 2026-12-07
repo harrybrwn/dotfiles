@@ -1,0 +1,88 @@
+# Install draw.io Desktop (https://github.com/jgraph/drawio-desktop) from the
+# upstream GitHub release .deb package (Debian/Ubuntu only). The package is
+# skipped when the resolved version is already installed.
+#
+# Example:
+#
+# roles:
+#   - drawio
+#
+#   - role: drawio
+#     drawio_version: 32.8.0   # pin instead of tracking the latest release
+
+- name: Fetch the latest draw.io release metadata
+  when: drawio_version in ['', 'latest']
+  block:
+    - name: Request the latest draw.io release
+      ansible.builtin.uri:
+        url: 'https://api.github.com/repos/{{ drawio_github_repo }}/releases/latest'
+        headers: >-
+          {{
+            {'Accept': 'application/vnd.github+json'}
+            | combine(
+                {'Authorization': 'Bearer ' ~ drawio_github_token}
+                if drawio_github_token | length > 0 else {}
+              )
+          }}
+        return_content: true
+      register: drawio__release
+      changed_when: false
+
+    - name: Set the resolved draw.io version
+      ansible.builtin.set_fact:
+        drawio__version: >-
+          {{ drawio__release.json.tag_name | regex_replace('^v', '') }}
+
+- name: Use the requested draw.io version
+  when: drawio_version not in ['', 'latest']
+  ansible.builtin.set_fact:
+    drawio__version: "{{ drawio_version | regex_replace('^v', '') }}"
+
+- name: Assert that a draw.io version was resolved
+  ansible.builtin.assert:
+    that:
+      - drawio__version | default('') | length > 0
+    fail_msg: >-
+      Could not resolve a draw.io version. Pin one with 'drawio_version',
+      e.g. '32.8.0'.
+    quiet: true
+
+- name: Resolve the draw.io package path
+  ansible.builtin.set_fact:
+    drawio__deb_path: >-
+      {{ drawio_deb_path if drawio_deb_path | length > 0
+         else '/tmp/drawio-' ~ drawio__version ~ '-' ~ drawio_deb_arch ~ '.deb' }}
+
+- name: Get the installed draw.io version
+  ansible.builtin.command:
+    cmd: "dpkg-query -W -f='${Version}' {{ drawio_package }}"
+  register: drawio__installed
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Install draw.io
+  when: >-
+    drawio__installed.rc != 0
+    or drawio__installed.stdout | trim != drawio__version
+  block:
+    - name: Download the draw.io Debian package
+      ansible.builtin.include_role:
+        name: github_release
+      vars:
+        github_release_repo: '{{ drawio_github_repo }}'
+        github_release_tag: 'v{{ drawio__version }}'
+        github_release_asset: 'drawio-{{ drawio_deb_arch }}-{{ drawio__version }}.deb'
+        github_release_dest: '{{ drawio__deb_path }}'
+        github_release_force: true # replace a stale package from an interrupted run
+
+    - name: Install the draw.io Debian package
+      become: true
+      ansible.builtin.apt:
+        deb: '{{ drawio__deb_path }}'
+        state: present
+
+    - name: Remove the downloaded draw.io package
+      ansible.builtin.file:
+        path: '{{ drawio__deb_path }}'
+        state: absent

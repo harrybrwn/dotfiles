@@ -16,6 +16,8 @@
       nerdfont_version: 3.4.0
     # - role: heroic
     #   heroic_version: 2.22.4
+    - drawio
+    - antigravity
     - nvm
     - goreleaser
     - role: vial # configure permissions to allow VIA to configure qmk keyboards
@@ -43,6 +45,8 @@
             env: TYPESAFEAI_API_KEY
           - name: /homelab/env/exa-api-key
             env: EXA_API_KEY
+          - name: /homelab/env/nvidia-api-key
+            env: NVIDIA_API_KEY
         aws_ssm_env_file: ~/.config/environment.d/09-ai-api-keys.conf
     - role: ibus_tray # remove the "EN" tray icon (coming from ibus-ui-gtk3)
 

@@ -2,6 +2,30 @@
 # NVM release to install. Pinning a release keeps the role reproducible.
 nvm_version: "v0.40.7"
 
+# Node.js version to install. When undefined, the role installs the newest
+# release from `nvm ls-remote` that matches `nvm_node_version_pattern`.
+# Set it to pin a version, e.g. "24" (latest 24.x) or "v26.14.0".
+# Legacy shorthand for nvm_node_pin + nvm_node_pin_version.
+# nvm_default_node_version: "24"
+
+# Pin the Node.js version instead of following new releases. Off by default:
+# the role installs the newest release allowed by `nvm_node_version_pattern`
+# and moves the `default` alias to it on every run. With `nvm_node_pin: true`
+# the role installs and uses exactly `nvm_node_pin_version`, never upgrades it,
+# and skips the `nvm ls-remote` lookup (reproducible and offline friendly).
+nvm_node_pin: false
+
+# Version to pin when `nvm_node_pin` is true. Accepts a full version
+# ("v26.14.0") or a partial one ("24" = latest installed/available 24.x).
+nvm_node_pin_version: ""
+
+# Pattern used to pick the newest Node.js release when following releases
+# (`nvm_node_pin: false`). nvm's own `node` alias resolves to the top of
+# nodejs.org's index.tab, which also lists prereleases, so an unfiltered lookup
+# would happily install something like v27.0.0-alpha.0.2.0. The default only
+# accepts three-part stable versions; use '^v.*' to allow prereleases again.
+nvm_node_version_pattern: '^v[0-9]+\.[0-9]+\.[0-9]+$'
+
 # Shell startup files in which NVM should be initialized.
 nvm_profile_files:
   - "{{ ansible_facts.user_dir }}/.bashrc"

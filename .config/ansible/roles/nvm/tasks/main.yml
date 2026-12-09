@@ -96,14 +96,60 @@
   loop_control:
     label: "{{ item.item }}"
 
-- name: Find the current Node.js version
+- name: Determine the pinned Node.js version
+  ansible.builtin.set_fact:
+    nvm_node_pinned_version: >-
+      {{ (nvm_node_pin_version | default('', true) | string | trim)
+         if (nvm_node_pin | default(false) | bool)
+         else (nvm_default_node_version | default('', true) | string | trim) }}
+
+- name: Fail when pinning without a version
+  ansible.builtin.fail:
+    msg: >-
+      `nvm_node_pin` is true but `nvm_node_pin_version` is empty. Set it to the
+      version to install, e.g. "24" or "v26.14.0".
+  when:
+    - nvm_node_pin | default(false) | bool
+    - nvm_node_pinned_version | length == 0
+
+- name: Fail when the pin options conflict
+  ansible.builtin.fail:
+    msg: >-
+      `nvm_node_pin_version` and the legacy `nvm_default_node_version` are both
+      set. Use `nvm_node_pin` with `nvm_node_pin_version`.
+  when:
+    - nvm_node_pin | default(false) | bool
+    - nvm_default_node_version is defined
+
+- name: List the available Node.js versions
   become: false
   ansible.builtin.shell:
-    cmd: . "{{ nvm_dir }}/nvm.sh" && nvm version-remote node
+    cmd: . "{{ nvm_dir }}/nvm.sh" && nvm ls-remote
     executable: /bin/bash
-  register: nvm_latest_node_version
+  register: nvm_remote_versions
   changed_when: false
-  when: nvm_default_node_version is not defined
+  when: nvm_node_pinned_version | length == 0
+
+- name: Select the newest Node.js version
+  ansible.builtin.set_fact:
+    nvm_latest_node_version: >-
+      {{ nvm_remote_versions.stdout_lines
+         | map('trim')
+         | select('match', nvm_node_version_pattern)
+         | list
+         | last
+         | default('') }}
+  when: nvm_node_pinned_version | length == 0
+
+- name: Fail when no matching Node.js version is available
+  ansible.builtin.fail:
+    msg: >-
+      No Node.js release matching '{{ nvm_node_version_pattern }}' was found in
+      `nvm ls-remote` output. Adjust `nvm_node_version_pattern`, or pin a
+      version with `nvm_node_pin` + `nvm_node_pin_version`.
+  when:
+    - nvm_node_pinned_version | length == 0
+    - nvm_latest_node_version | length == 0
 
 - name: Fail if we have variable overriding
   ansible.builtin.fail:
@@ -112,7 +158,10 @@
 
 - name: Select the Node.js version to install
   ansible.builtin.set_fact:
-    nvm_node_version: "{{ nvm_default_node_version | default(nvm_latest_node_version.stdout) }}"
+    nvm_node_version: >-
+      {{ nvm_node_pinned_version
+         if nvm_node_pinned_version | length > 0
+         else nvm_latest_node_version }}
 
 - name: Debugging nvm_node_version
   ansible.builtin.debug:
@@ -140,7 +189,7 @@
   ansible.builtin.shell:
     cmd: >-
       . "{{ nvm_dir }}/nvm.sh" && nvm install {{ nvm_node_version | quote }}
-      {% if nvm_default_node_version is not defined
+      {% if nvm_node_pinned_version | length == 0
              and nvm_default_alias.stdout not in ['N/A', nvm_node_version] %}
       --reinstall-packages-from={{ nvm_default_alias.stdout }}
       {%- endif %}

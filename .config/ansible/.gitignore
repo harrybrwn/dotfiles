@@ -6,3 +6,6 @@ galaxy_token
 vpn/
 *.txt
 *.ovpn
+
+# Agent plugins
+.agents/plugins/ansible-vpn/

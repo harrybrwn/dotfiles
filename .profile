@@ -22,3 +22,7 @@ case ":$PATH:" in
 		export PATH="$HOME/.local/bin:$PATH"
 		;;
 esac
+
+
+# Added by Antigravity CLI installer
+export PATH="/home/harry/.local/bin:$PATH"

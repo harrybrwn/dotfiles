@@ -1,4 +1,4 @@
 GO111MODULE=auto
-GONOSUMDB=github.com/harrybrwn/*
+GONOSUMDB=riverqueue.com/riverpro
 GOPRIVATE=github.com/harrybrwn/*
 GOPROXY=https://proxy.golang.org,https://riverqueue.com/goproxy,direct

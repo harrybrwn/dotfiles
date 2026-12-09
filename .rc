@@ -371,6 +371,8 @@ alias no-sleep=no-auto-sleep
 
 # Claude Code
 
+export CLAUDE_CODE_ENABLE_TELEMETRY='0'
+
 ai() {
   mkdir -p /tmp/claude-sandbox
   local claude="${HOME}/.local/bin/claude-sandbox"

@@ -62,4 +62,4 @@ local function on_attach(event)
   keys(event.buf)
 end
 
-return { enable = enable, keys = keys, on_attach = on_attach }
+return { enable = enable, on_attach = on_attach }

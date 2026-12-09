@@ -52,7 +52,60 @@ local langs = {
   -- misc
   "query",
   "latex",
+  "gritql",
 }
+
+local function custom_parsers()
+  local function build()
+    local parser_configs = require('nvim-treesitter.parsers')
+    parser_configs.gotmpl = {
+      install_info = {
+        url      = "https://github.com/ngalaiko/tree-sitter-go-template",
+        revision = "master",
+        branch   = "master",
+        files    = { "src/parser.c" },
+        --requires_generate_from_grammar = false,
+      },
+      tier         = 1,
+      filetype     = "gotmpl",
+      used_by      = { "gohtmltmpl", "gotexttmpl", "gotmpl", "yaml" },
+    }
+    require("nvim-treesitter.parsers").gritql = {
+      install_info = {
+        url      = "https://github.com/biomejs/tree-sitter-gritql",
+        revision = "main",
+        queries  = "queries",
+      },
+      tier         = 1,
+      filetype     = "gritql",
+    }
+  end
+
+  build()
+  vim.api.nvim_create_autocmd("User", {
+    pattern  = "TSUpdate",
+    callback = build,
+  })
+
+  vim.filetype.add({
+    extension = {
+      gotmpl = 'gotmpl',
+    },
+    pattern = {
+      [".*/templates/.*%.tpl"] = "helm",
+      [".*/templates/.*%.ya?ml"] = "helm",
+      ["helmfile.*%.ya?ml"] = "helm",
+    },
+  })
+
+  vim.filetype.add({
+    extension = {
+      grit = "gritql",
+    },
+  })
+
+  vim.treesitter.language.register("gritql", "gritql")
+end
 
 ---@type LazyPluginSpec
 return {
@@ -73,27 +126,7 @@ return {
   build = ":TSUpdate",
   opts = {},
   config = function(_, opts)
-    require('nvim-treesitter.parsers').gotmpl = {
-      install_info = {
-        url = "https://github.com/ngalaiko/tree-sitter-go-template",
-        branch = "master",
-        files = { "src/parser.c" },
-        --requires_generate_from_grammar = false,
-      },
-      filetype = "gotmpl",
-      used_by = { "gohtmltmpl", "gotexttmpl", "gotmpl", "yaml" },
-    }
-    vim.filetype.add({
-      extension = {
-        gotmpl = 'gotmpl',
-      },
-      pattern = {
-        [".*/templates/.*%.tpl"] = "helm",
-        [".*/templates/.*%.ya?ml"] = "helm",
-        ["helmfile.*%.ya?ml"] = "helm",
-      },
-    })
-
+    custom_parsers()
     vim.schedule(function()
       local ts = require("nvim-treesitter")
       local parsers = {

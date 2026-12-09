@@ -203,3 +203,7 @@ if command -v helm > /dev/null 2>&1; then
 fi
 
 complete -C /usr/bin/mc mc
+
+
+# Added by Antigravity CLI installer
+export PATH="/home/harry/.local/bin:$PATH"

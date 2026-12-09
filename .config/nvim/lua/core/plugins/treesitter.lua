@@ -95,6 +95,7 @@ parser_configs.gotmpl = {
   filetype = "gotmpl",
   used_by = { "gohtmltmpl", "gotexttmpl", "gotmpl", "yaml" },
 }
+
 --vim.cmd [[autocmd BufNewFile,BufRead * if search('{{.\+}}', 'nw') | setlocal filetype=gotmpl | endif]]
 
 if cli_installed then

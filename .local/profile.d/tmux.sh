@@ -49,6 +49,7 @@ function setup() {
 		selected="$(
 			find \
 				"${searchpaths[@]}" \
+				-fstype ext4 \
 				-mindepth 1 -maxdepth 4 \
 				-type d \
 				-not -wholename '*/mounts/**/backups/*' \

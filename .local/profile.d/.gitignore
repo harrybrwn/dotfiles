@@ -8,3 +8,4 @@
 !chrome.sh
 !lib/*.sh
 !scripts/golangci-lint-vm.sh
+env/

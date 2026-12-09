@@ -29,6 +29,10 @@ function profile() {
 	function link-github-token() {
 		local dst="$HOME/.config/environment.d/03-github-token.conf"
 		if [ -f "$1" ]; then
+			if [ -L "${dst}" ]; then
+				log i 'github token conf symlink already exists, removing it'
+				rm "${dst}"
+			fi
 			ln -s "$1" "${dst}"
 			log i "linking \"$1\" to \"${dst}\""
 		elif [[ "$1" == "-" && -L "${dst}" ]]; then
@@ -175,7 +179,8 @@ EOF
 			log debug 'GOPRIVATE set to ""'
 			set-browser "${BROWSER_BRAVE}"
 			set-git-email 'h@hrry.me'
-			link-github-token '-'
+			# link-github-token '-'
+			link-github-token "${HOME}/.local/profile.d/env/github-token.conf"
 			source-systemd-env
 			unset GITHUB_TOKEN
 			# gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'suspend'

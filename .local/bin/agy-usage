@@ -1,0 +1,57 @@
+#!/usr/bin/bash
+
+set -euo pipefail
+
+blob_file="$(mktemp)"
+trap 'rm -f "$blob_file"' EXIT
+
+agy --print '/usage' --output-format json > "$blob_file" &
+pid=$!
+
+if [ -t 2 ]; then
+  # short grace period so fast calls don't flash a spinner
+  for _ in 1 2; do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.08
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    frames=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+    i=0
+    tput civis 2>/dev/null || true
+    while kill -0 "$pid" 2>/dev/null; do
+      printf '\r\033[2K%s fetching agy usage…' "${frames[i++ % ${#frames[@]}]}" >&2
+      sleep 0.08
+    done
+    printf '\r\033[2K' >&2
+    tput cnorm 2>/dev/null || true
+  fi
+fi
+
+if ! wait "$pid"; then
+  echo "agy-usage: failed to fetch usage" >&2
+  exit 1
+fi
+
+jq -r '
+  def rel($delta):
+    ($delta | floor) as $s
+    | if   $s <= 0      then "now"
+      elif $s < 60     then "<1m"
+      elif $s >= 86400  then "\($s / 86400 | floor)d \($s % 86400 / 3600 | floor)h"
+      elif $s >= 3600   then "\($s / 3600 | floor)h \($s % 3600 / 60 | floor)m"
+      else "\($s / 60 | floor)m"
+      end;
+
+  now as $now
+  | .command.data.groups[]
+  | ([.name] | @tsv),
+    (.buckets[]
+     | [ "    " + .name,
+         ((.remaining_fraction // 0) * 1000 | round / 10 | "\(.)%"),
+         (if .reset_time and .reset_time != ""
+          then "resets in \(rel((.reset_time | fromdateiso8601) - $now))"
+          else "resets in —"
+          end)
+       ]
+     | @tsv)
+' < "$blob_file" | column -t -s $'\t' | sed 's/[[:space:]]*$//'

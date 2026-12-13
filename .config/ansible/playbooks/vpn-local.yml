@@ -153,7 +153,12 @@
     # list ML-KEM). The role refuses to write a group the host cannot provide
     # (openvpn_server_verify_tls_groups) rather than writing a config that stops
     # the daemon from starting.
-    vpn_post_quantum: require
+    # Was `require`, which broke any client without ML-KEM (Ubuntu 24.04's
+    # OpenSSL 3.0.13 has no X25519MLKEM768): the handshake stalled after the
+    # control-channel reset and the client only reported a 60s TLS timeout.
+    #
+    # Use `openssl list -kem-algorithms` to check for support.
+    vpn_post_quantum: prefer
 
     # Derived from vpn_post_quantum; override to name other groups.
     vpn_tls_groups: >-
